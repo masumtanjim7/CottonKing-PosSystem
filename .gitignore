@@ -1,0 +1,23 @@
+# Python / Django
+__pycache__/
+*.pyc
+venv/
+.venv/
+.env
+db.sqlite3
+backend/staticfiles/
+backend/media/
+
+# Node / Next.js
+node_modules/
+.next/
+web/.env.local
+
+# Flutter
+mobile/.dart_tool/
+mobile/build/
+
+# Docker & OS
+postgres_data/
+.DS_Store
+Thumbs.db
