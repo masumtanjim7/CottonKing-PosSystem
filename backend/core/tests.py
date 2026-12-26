@@ -1,0 +1,239 @@
+from decimal import Decimal
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from rest_framework import status
+from rest_framework.test import APIClient
+
+from .models import Attendance, Branch, BusinessSetting, StaffProfile
+
+User = get_user_model()
+
+
+class CoreModelsAndSignalsTest(TestCase):
+    def test_staff_profile_auto_created_for_regular_and_superuser(self):
+        regular = User.objects.create_user(username="cashier1", password="password123")
+        self.assertTrue(hasattr(regular, "staff_profile"))
+        self.assertEqual(regular.staff_profile.role, StaffProfile.Role.CASHIER)
+
+        superu = User.objects.create_superuser(
+            username="root", email="root@cottonking.com", password="password123"
+        )
+        self.assertTrue(hasattr(superu, "staff_profile"))
+        self.assertEqual(superu.staff_profile.role, StaffProfile.Role.SUPERADMIN)
+
+    def test_business_setting_singleton(self):
+        s1 = BusinessSetting.get_solo()
+        self.assertEqual(s1.company_name, "CottonKing")
+        self.assertEqual(s1.currency_symbol, "৳")
+        self.assertEqual(s1.default_vat_rate, Decimal("0.00"))
+
+        s2 = BusinessSetting(company_name="CottonKing Retail")
+        s2.save()
+        self.assertEqual(BusinessSetting.objects.count(), 1)
+        self.assertEqual(BusinessSetting.get_solo().company_name, "CottonKing Retail")
+
+
+class CoreAPITest(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.branch = Branch.objects.create(
+            name="Dhanmondi Outlet",
+            code="BR-01",
+            branch_type=Branch.BranchType.OUTLET,
+            address="Road 27, Dhanmondi, Dhaka",
+            phone="+8801700000001",
+        )
+        self.admin_user = User.objects.create_superuser(
+            username="admin", email="admin@cottonking.com", password="password123"
+        )
+        self.admin_user.staff_profile.branch = self.branch
+        self.admin_user.staff_profile.save()
+
+        self.cashier_user = User.objects.create_user(
+            username="cashier", email="cashier@cottonking.com", password="password123"
+        )
+        self.cashier_user.staff_profile.role = StaffProfile.Role.CASHIER
+        self.cashier_user.staff_profile.branch = self.branch
+        self.cashier_user.staff_profile.save()
+
+    def _authenticate(self, username: str, password: str = "password123") -> dict:
+        resp = self.client.post(
+            "/api/v1/auth/login/",
+            {"username": username, "password": password},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {resp.data['access']}")
+        return resp.data
+
+    def test_auth_login_refresh_and_me(self):
+        login_data = self._authenticate("cashier")
+        self.assertIn("access", login_data)
+        self.assertIn("refresh", login_data)
+        self.assertEqual(login_data["user"]["username"], "cashier")
+        self.assertEqual(login_data["staff_profile"]["role"], StaffProfile.Role.CASHIER)
+        self.assertEqual(login_data["staff_profile"]["branch"]["code"], "BR-01")
+
+        # Refresh token
+        refresh_resp = self.client.post(
+            "/api/v1/auth/refresh/",
+            {"refresh": login_data["refresh"]},
+            format="json",
+        )
+        self.assertEqual(refresh_resp.status_code, status.HTTP_200_OK)
+        self.assertIn("access", refresh_resp.data)
+
+        # Me endpoint
+        me_resp = self.client.get("/api/v1/auth/me/")
+        self.assertEqual(me_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(me_resp.data["user"]["username"], "cashier")
+        self.assertEqual(me_resp.data["role"], StaffProfile.Role.CASHIER)
+        self.assertEqual(me_resp.data["branch"]["code"], "BR-01")
+
+    def test_branch_permissions_and_crud(self):
+        # Cashier can read, cannot write
+        self._authenticate("cashier")
+        list_resp = self.client.get("/api/v1/core/branches/")
+        self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_resp.data["count"], 1)
+
+        create_denied = self.client.post(
+            "/api/v1/core/branches/",
+            {"name": "Main Warehouse", "code": "WH-01", "branch_type": "WAREHOUSE"},
+            format="json",
+        )
+        self.assertEqual(create_denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Admin can create/update/delete
+        self._authenticate("admin")
+        create_resp = self.client.post(
+            "/api/v1/core/branches/",
+            {"name": "Main Warehouse", "code": "WH-01", "branch_type": "WAREHOUSE"},
+            format="json",
+        )
+        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
+        branch_id = create_resp.data["id"]
+
+        patch_resp = self.client.patch(
+            f"/api/v1/core/branches/{branch_id}/",
+            {"phone": "+8801700000099"},
+            format="json",
+        )
+        self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_resp.data["phone"], "+8801700000099")
+
+    def test_staff_management_creates_user_and_profile(self):
+        # Cashier denied
+        self._authenticate("cashier")
+        self.assertEqual(
+            self.client.get("/api/v1/core/staff/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Admin creates a new manager
+        self._authenticate("admin")
+        resp = self.client.post(
+            "/api/v1/core/staff/",
+            {
+                "username": "manager1",
+                "password": "securepassword",
+                "email": "manager1@cottonking.com",
+                "first_name": "Rafiq",
+                "last_name": "Ahmed",
+                "role": "MANAGER",
+                "branch": str(self.branch.id),
+                "employee_code": "EMP-001",
+                "pos_pin": "4321",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["user"]["username"], "manager1")
+        self.assertEqual(resp.data["role"], "MANAGER")
+        self.assertEqual(resp.data["employee_code"], "EMP-001")
+        self.assertTrue(resp.data["has_pos_pin"])
+        self.assertNotIn("pos_pin", resp.data)
+
+        # Verify created manager can log in immediately
+        mgr_login = self._authenticate("manager1", "securepassword")
+        self.assertEqual(mgr_login["staff_profile"]["role"], "MANAGER")
+
+    def test_attendance_check_in_and_check_out(self):
+        self._authenticate("cashier")
+
+        in_resp = self.client.post(
+            "/api/v1/core/attendance/check-in/",
+            {"notes": "Morning shift"},
+            format="json",
+        )
+        self.assertEqual(in_resp.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(in_resp.data["check_out"])
+        self.assertEqual(in_resp.data["branch"], self.branch.id)
+
+        # Duplicate check-in rejected
+        dup_resp = self.client.post("/api/v1/core/attendance/check-in/", {}, format="json")
+        self.assertEqual(dup_resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Check-out succeeds
+        out_resp = self.client.post(
+            "/api/v1/core/attendance/check-out/",
+            {"notes": "Shift closed"},
+            format="json",
+        )
+        self.assertEqual(out_resp.status_code, status.HTTP_200_OK)
+        self.assertIsNotNone(out_resp.data["check_out"])
+        self.assertIn("Shift closed", out_resp.data["notes"])
+        self.assertEqual(Attendance.objects.count(), 1)
+
+        # Second check-out rejected
+        out_again = self.client.post("/api/v1/core/attendance/check-out/", {}, format="json")
+        self.assertEqual(out_again.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_business_settings_get_and_patch(self):
+        self._authenticate("cashier")
+        get_resp = self.client.get("/api/v1/core/settings/")
+        self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(get_resp.data["company_name"], "CottonKing")
+        self.assertEqual(get_resp.data["currency_symbol"], "৳")
+
+        # Cashier cannot patch settings
+        patch_denied = self.client.patch(
+            "/api/v1/core/settings/",
+            {"default_vat_rate": "7.50"},
+            format="json",
+        )
+        self.assertEqual(patch_denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Admin can patch settings
+        self._authenticate("admin")
+        patch_ok = self.client.patch(
+            "/api/v1/core/settings/",
+            {
+                "default_vat_rate": "7.50",
+                "tax_registration_no": "BIN-123456789",
+                "receipt_footer": "Thank you for shopping at CottonKing!",
+            },
+            format="json",
+        )
+        self.assertEqual(patch_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_ok.data["default_vat_rate"], "7.50")
+        self.assertEqual(patch_ok.data["tax_registration_no"], "BIN-123456789")
+
+    def test_openapi_schema_includes_all_endpoints(self):
+        resp = self.client.get("/api/schema/?format=json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        paths = resp.json()["paths"]
+        expected_paths = [
+            "/api/v1/auth/login/",
+            "/api/v1/auth/refresh/",
+            "/api/v1/auth/me/",
+            "/api/v1/core/branches/",
+            "/api/v1/core/staff/",
+            "/api/v1/core/attendance/",
+            "/api/v1/core/attendance/check-in/",
+            "/api/v1/core/attendance/check-out/",
+            "/api/v1/core/settings/",
+        ]
+        for expected in expected_paths:
+            self.assertIn(expected, paths)
