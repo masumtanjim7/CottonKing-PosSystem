@@ -54,6 +54,8 @@ INSTALLED_APPS = [
     "drf_spectacular",
     # Local apps
     "core",
+    "catalog",
+    "inventory",
 ]
 
 MIDDLEWARE = [
