@@ -89,3 +89,216 @@ export interface DashboardSummary {
   top_selling_variants: TopSellingVariant[];
   sales_vs_purchases_7d: DailySalesVsPurchases[];
 }
+
+export interface ProductVariantAPI {
+  id: string;
+  product: string;
+  product_name: string;
+  product_brand: string;
+  category_name: string;
+  uom_short_code: string;
+  vat_rate: string;
+  sku: string;
+  barcode: string | null;
+  size: string;
+  color: string;
+  pack_size: string;
+  cost_price: string;
+  retail_price: string;
+  wholesale_price: string;
+  low_stock_threshold: number;
+  is_active: boolean;
+}
+
+export interface BranchStockAPI {
+  id: string;
+  branch: string;
+  branch_code: string;
+  branch_name: string;
+  variant: string;
+  sku: string;
+  barcode: string | null;
+  product_name: string;
+  quantity: number;
+  low_stock_threshold: number;
+  is_low_stock: boolean;
+}
+
+export interface CustomerAPI {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  address: string;
+  group: string | null;
+  group_name: string | null;
+  group_discount_percent: string | null;
+  loyalty_points: number;
+  credit_balance: string;
+  is_active: boolean;
+}
+
+export interface BusinessSetting {
+  id: string;
+  company_name: string;
+  currency_symbol: string;
+  default_vat_rate: string;
+  receipt_header: string;
+  receipt_footer: string;
+  tax_registration_no: string;
+}
+
+export interface CashRegisterShift {
+  id: string;
+  branch: string;
+  branch_code: string;
+  branch_name: string;
+  cashier: string;
+  cashier_username: string;
+  opening_cash: string;
+  expected_cash: string;
+  actual_closing_cash: string | null;
+  discrepancy: string;
+  status: "OPEN" | "CLOSED";
+  opened_at: string;
+  closed_at: string | null;
+  notes: string;
+}
+
+export type SaleType = "RETAIL" | "WHOLESALE";
+
+export type PaymentMethod =
+  | "CASH"
+  | "CARD"
+  | "BKASH"
+  | "NAGAD"
+  | "ROCKET"
+  | "BANK_TRANSFER"
+  | "DUE";
+
+export interface SaleItemInput {
+  variant: string;
+  quantity: number;
+  unit_price: string;
+  discount_amount: string;
+  vat_amount: string;
+}
+
+export interface SalePaymentInput {
+  method: PaymentMethod;
+  amount: string;
+  reference_no: string;
+}
+
+export interface SaleCreatePayload {
+  client_sale_uuid: string;
+  branch: string;
+  shift: string | null;
+  customer: string | null;
+  sale_type: SaleType;
+  discount_amount: string;
+  status: "COMPLETED" | "HOLD";
+  is_offline_synced: boolean;
+  sold_at: string;
+  notes: string;
+  items: SaleItemInput[];
+  payments: SalePaymentInput[];
+}
+
+export interface SaleItemResponse {
+  id: string;
+  variant: string;
+  sku: string;
+  barcode: string | null;
+  product_name: string;
+  quantity: number;
+  unit_price: string;
+  discount_amount: string;
+  vat_amount: string;
+  line_total: string;
+}
+
+export interface SalePaymentResponse {
+  id: string;
+  method: PaymentMethod;
+  amount: string;
+  reference_no: string;
+}
+
+export interface SaleResponse {
+  id: string;
+  client_sale_uuid: string | null;
+  invoice_number: string;
+  branch: string;
+  branch_code: string;
+  branch_name: string;
+  shift: string | null;
+  customer: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  cashier: string | null;
+  cashier_username: string | null;
+  sale_type: SaleType;
+  subtotal: string;
+  discount_amount: string;
+  vat_amount: string;
+  total_amount: string;
+  paid_amount: string;
+  change_amount: string;
+  status: "COMPLETED" | "HOLD" | "VOID" | "RETURNED";
+  is_offline_synced: boolean;
+  has_stock_discrepancy: boolean;
+  sold_at: string;
+  notes: string;
+  items: SaleItemResponse[];
+  payments: SalePaymentResponse[];
+}
+
+export interface SaleBatchSyncResponse {
+  synced_count: number;
+  discrepancy_count: number;
+  synced: SaleResponse[];
+  errors: Array<{
+    index: number;
+    client_sale_uuid: string | null;
+    detail: string;
+  }>;
+}
+
+export interface ReceiptData {
+  invoice_number: string;
+  is_offline: boolean;
+  client_sale_uuid: string;
+  sold_at: string;
+  branch_name: string;
+  branch_code: string;
+  cashier_name: string;
+  customer_name: string;
+  customer_phone: string;
+  sale_type: SaleType;
+  items: Array<{
+    sku: string;
+    product_name: string;
+    variant_label: string;
+    quantity: number;
+    unit_price: number;
+    discount_amount: number;
+    vat_amount: number;
+    line_total: number;
+  }>;
+  subtotal: number;
+  discount_amount: number;
+  vat_amount: number;
+  total_amount: number;
+  payments: Array<{
+    method: PaymentMethod;
+    amount: number;
+    reference_no: string;
+  }>;
+  paid_amount: number;
+  change_amount: number;
+  store_name: string;
+  receipt_header: string;
+  receipt_footer: string;
+  tax_registration_no: string;
+}
