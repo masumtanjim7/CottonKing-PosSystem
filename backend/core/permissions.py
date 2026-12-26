@@ -82,3 +82,37 @@ class IsManagerOrAdminOrReadOnly(BasePermission):
         if request.method in SAFE_METHODS:
             return True
         return is_manager_or_admin(request.user)
+
+
+def is_accountant_or_admin(user) -> bool:
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    try:
+        profile = user.staff_profile
+    except StaffProfile.DoesNotExist:
+        return False
+    return profile.is_active and profile.role in (
+        StaffProfile.Role.SUPERADMIN,
+        StaffProfile.Role.ADMIN,
+        StaffProfile.Role.ACCOUNTANT,
+    )
+
+
+class IsAccountantOrAdmin(BasePermission):
+    """Allow access to active SuperAdmins, Admins, and Accountants."""
+
+    def has_permission(self, request, view) -> bool:
+        return is_accountant_or_admin(request.user)
+
+
+class IsAccountantOrAdminOrReadOnly(BasePermission):
+    """Allow read-only access to authenticated users, write access to Accountants/Admins/SuperAdmins."""
+
+    def has_permission(self, request, view) -> bool:
+        if not request.user or not request.user.is_authenticated:
+            return False
+        if request.method in SAFE_METHODS:
+            return True
+        return is_accountant_or_admin(request.user)

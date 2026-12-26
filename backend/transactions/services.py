@@ -5,6 +5,11 @@ from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
+from accounting.services import (
+    post_purchase_entry,
+    post_return_entry,
+    post_sale_entry,
+)
 from core.permissions import get_or_create_staff_profile
 from inventory.models import StockMovement
 from inventory.services import adjust_stock
@@ -171,6 +176,7 @@ def receive_purchase(purchase: Purchase, user) -> Purchase:
 
     locked_purchase.status = Purchase.Status.RECEIVED
     locked_purchase.save(update_fields=["status", "payment_status", "updated_at"])
+    post_purchase_entry(locked_purchase, user)
     return locked_purchase
 
 
@@ -368,6 +374,8 @@ def complete_sale(validated_data: dict, user) -> Sale:
             locked_customer.credit_balance = _q(locked_customer.credit_balance + due_amount)
             locked_customer.save(update_fields=["credit_balance", "updated_at"])
 
+        post_sale_entry(sale, user)
+
     return (
         Sale.objects.select_related("branch", "shift", "customer", "cashier__user")
         .prefetch_related("items__variant__product", "payments")
@@ -525,6 +533,8 @@ def process_sale_return(
     if fully_returned and locked_sale.status != Sale.Status.RETURNED:
         locked_sale.status = Sale.Status.RETURNED
         locked_sale.save(update_fields=["status", "updated_at"])
+
+    post_return_entry(sale_return, user)
 
     return (
         SaleReturn.objects.select_related("original_sale", "branch", "processed_by__user")
