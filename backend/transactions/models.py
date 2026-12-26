@@ -1,0 +1,439 @@
+import uuid
+from decimal import Decimal
+
+from django.contrib.auth import get_user_model
+from django.core.validators import MinValueValidator
+from django.db import models
+from django.utils import timezone
+
+from core.models import TimeStampedModel
+
+User = get_user_model()
+
+
+def generate_purchase_number() -> str:
+    date_part = timezone.localdate().strftime("%Y%m%d")
+    suffix = uuid.uuid4().hex[:6].upper()
+    return f"PO-{date_part}-{suffix}"
+
+
+def generate_return_number() -> str:
+    date_part = timezone.localdate().strftime("%Y%m%d")
+    suffix = uuid.uuid4().hex[:6].upper()
+    return f"RET-{date_part}-{suffix}"
+
+
+class CashRegisterShift(TimeStampedModel):
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "Open"
+        CLOSED = "CLOSED", "Closed"
+
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        related_name="shifts",
+    )
+    cashier = models.ForeignKey(
+        "core.StaffProfile",
+        on_delete=models.PROTECT,
+        related_name="shifts",
+    )
+    opening_cash = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    expected_cash = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    actual_closing_cash = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    discrepancy = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    status = models.CharField(
+        max_length=10,
+        choices=Status.choices,
+        default=Status.OPEN,
+        db_index=True,
+    )
+    opened_at = models.DateTimeField(auto_now_add=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-opened_at"]
+
+    def __str__(self) -> str:
+        return f"Shift {self.branch.code} | {self.cashier.user.username} [{self.status}]"
+
+
+class Purchase(TimeStampedModel):
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        RECEIVED = "RECEIVED", "Received"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    class PaymentStatus(models.TextChoices):
+        UNPAID = "UNPAID", "Unpaid"
+        PARTIAL = "PARTIAL", "Partial"
+        PAID = "PAID", "Paid"
+
+    purchase_number = models.CharField(
+        max_length=50,
+        unique=True,
+        default=generate_purchase_number,
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        related_name="purchases",
+    )
+    vendor = models.ForeignKey(
+        "parties.Vendor",
+        on_delete=models.PROTECT,
+        related_name="purchases",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.DRAFT,
+        db_index=True,
+    )
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    discount_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    tax_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    paid_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    payment_status = models.CharField(
+        max_length=20,
+        choices=PaymentStatus.choices,
+        default=PaymentStatus.UNPAID,
+    )
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_purchases",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def save(self, *args, **kwargs):
+        if not self.purchase_number:
+            self.purchase_number = generate_purchase_number()
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"{self.purchase_number} ({self.vendor.name}) [{self.status}]"
+
+
+class PurchaseItem(TimeStampedModel):
+    purchase = models.ForeignKey(
+        Purchase,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    variant = models.ForeignKey(
+        "catalog.ProductVariant",
+        on_delete=models.PROTECT,
+        related_name="purchase_items",
+    )
+    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    unit_cost = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    line_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.purchase.purchase_number}: {self.variant.sku} x {self.quantity}"
+
+
+class Sale(TimeStampedModel):
+    class SaleType(models.TextChoices):
+        RETAIL = "RETAIL", "Retail"
+        WHOLESALE = "WHOLESALE", "Wholesale"
+
+    class Status(models.TextChoices):
+        COMPLETED = "COMPLETED", "Completed"
+        HOLD = "HOLD", "Hold"
+        VOID = "VOID", "Void"
+        RETURNED = "RETURNED", "Returned"
+
+    client_sale_uuid = models.UUIDField(
+        unique=True,
+        null=True,
+        blank=True,
+        help_text="Client-generated UUID for offline POS sync idempotency.",
+    )
+    invoice_number = models.CharField(
+        max_length=50,
+        unique=True,
+        db_index=True,
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        related_name="sales",
+    )
+    shift = models.ForeignKey(
+        CashRegisterShift,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales",
+    )
+    customer = models.ForeignKey(
+        "parties.Customer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales",
+    )
+    cashier = models.ForeignKey(
+        "core.StaffProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales",
+    )
+    sale_type = models.CharField(
+        max_length=20,
+        choices=SaleType.choices,
+        default=SaleType.RETAIL,
+    )
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    discount_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    vat_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    paid_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    change_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.COMPLETED,
+        db_index=True,
+    )
+    is_offline_synced = models.BooleanField(default=False)
+    has_stock_discrepancy = models.BooleanField(default=False)
+    sold_at = models.DateTimeField(default=timezone.now)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-sold_at", "-created_at"]
+        indexes = [
+            models.Index(fields=["branch", "-sold_at"]),
+            models.Index(fields=["status", "-sold_at"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.invoice_number} ({self.total_amount}) [{self.status}]"
+
+
+class SaleItem(TimeStampedModel):
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    variant = models.ForeignKey(
+        "catalog.ProductVariant",
+        on_delete=models.PROTECT,
+        related_name="sale_items",
+    )
+    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    unit_price = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    discount_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    vat_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    line_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.sale.invoice_number}: {self.variant.sku} x {self.quantity}"
+
+
+class SalePayment(TimeStampedModel):
+    class Method(models.TextChoices):
+        CASH = "CASH", "Cash"
+        CARD = "CARD", "Card"
+        BKASH = "BKASH", "bKash"
+        NAGAD = "NAGAD", "Nagad"
+        ROCKET = "ROCKET", "Rocket"
+        BANK_TRANSFER = "BANK_TRANSFER", "Bank Transfer"
+        DUE = "DUE", "Due"
+
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.CASCADE,
+        related_name="payments",
+    )
+    method = models.CharField(max_length=20, choices=Method.choices)
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    reference_no = models.CharField(max_length=100, blank=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.sale.invoice_number}: {self.method} {self.amount}"
+
+
+class SaleReturn(TimeStampedModel):
+    class ReturnType(models.TextChoices):
+        REFUND = "REFUND", "Refund"
+        EXCHANGE = "EXCHANGE", "Exchange"
+
+    return_number = models.CharField(
+        max_length=50,
+        unique=True,
+        default=generate_return_number,
+    )
+    original_sale = models.ForeignKey(
+        Sale,
+        on_delete=models.PROTECT,
+        related_name="returns",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        related_name="sale_returns",
+    )
+    processed_by = models.ForeignKey(
+        "core.StaffProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="processed_returns",
+    )
+    return_type = models.CharField(
+        max_length=20,
+        choices=ReturnType.choices,
+        default=ReturnType.REFUND,
+    )
+    total_refund_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    reason = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def save(self, *args, **kwargs):
+        if not self.return_number:
+            self.return_number = generate_return_number()
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"{self.return_number} ({self.original_sale.invoice_number})"
+
+
+class SaleReturnItem(TimeStampedModel):
+    sale_return = models.ForeignKey(
+        SaleReturn,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    variant = models.ForeignKey(
+        "catalog.ProductVariant",
+        on_delete=models.PROTECT,
+        related_name="return_items",
+    )
+    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    refund_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.sale_return.return_number}: {self.variant.sku} x {self.quantity}"

@@ -1,0 +1,536 @@
+from decimal import Decimal, ROUND_HALF_UP
+
+from django.db import transaction
+from rest_framework import serializers
+
+from catalog.models import ProductVariant
+from core.models import Branch
+from parties.models import Customer
+
+from .models import (
+    CashRegisterShift,
+    Purchase,
+    PurchaseItem,
+    Sale,
+    SaleItem,
+    SalePayment,
+    SaleReturn,
+    SaleReturnItem,
+)
+
+TWO_PLACES = Decimal("0.01")
+
+
+def _q(val: Decimal) -> Decimal:
+    return Decimal(val).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+
+
+# ---------------------------------------------------------------------------
+# Cash Register Shifts
+# ---------------------------------------------------------------------------
+
+
+class CashRegisterShiftSerializer(serializers.ModelSerializer):
+    branch_code = serializers.CharField(source="branch.code", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    cashier_username = serializers.CharField(source="cashier.user.username", read_only=True)
+
+    class Meta:
+        model = CashRegisterShift
+        fields = (
+            "id",
+            "branch",
+            "branch_code",
+            "branch_name",
+            "cashier",
+            "cashier_username",
+            "opening_cash",
+            "expected_cash",
+            "actual_closing_cash",
+            "discrepancy",
+            "status",
+            "opened_at",
+            "closed_at",
+            "notes",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class ShiftOpenSerializer(serializers.Serializer):
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        required=False,
+        allow_null=True,
+        help_text="Optional branch UUID. Defaults to the logged-in staff member's branch.",
+    )
+    opening_cash = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        default=Decimal("0.00"),
+    )
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class ShiftCloseSerializer(serializers.Serializer):
+    actual_closing_cash = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+    )
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+# ---------------------------------------------------------------------------
+# Purchases
+# ---------------------------------------------------------------------------
+
+
+class PurchaseItemSerializer(serializers.ModelSerializer):
+    sku = serializers.CharField(source="variant.sku", read_only=True)
+    product_name = serializers.CharField(source="variant.product.name", read_only=True)
+    line_total = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+
+    class Meta:
+        model = PurchaseItem
+        fields = (
+            "id",
+            "variant",
+            "sku",
+            "product_name",
+            "quantity",
+            "unit_cost",
+            "line_total",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = ("id", "sku", "product_name", "line_total", "created_at", "updated_at")
+
+
+class PurchaseSerializer(serializers.ModelSerializer):
+    purchase_number = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    branch_code = serializers.CharField(source="branch.code", read_only=True)
+    vendor_name = serializers.CharField(source="vendor.name", read_only=True)
+    created_by_username = serializers.CharField(
+        source="created_by.username",
+        read_only=True,
+        default=None,
+    )
+    items = PurchaseItemSerializer(many=True)
+
+    class Meta:
+        model = Purchase
+        fields = (
+            "id",
+            "purchase_number",
+            "branch",
+            "branch_code",
+            "vendor",
+            "vendor_name",
+            "status",
+            "subtotal",
+            "discount_amount",
+            "tax_amount",
+            "total_amount",
+            "paid_amount",
+            "payment_status",
+            "notes",
+            "created_by",
+            "created_by_username",
+            "items",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = (
+            "id",
+            "branch_code",
+            "vendor_name",
+            "status",
+            "subtotal",
+            "total_amount",
+            "payment_status",
+            "created_by",
+            "created_by_username",
+            "created_at",
+            "updated_at",
+        )
+
+    def validate(self, attrs):
+        purchase_number = attrs.get("purchase_number")
+        if purchase_number:
+            qs = Purchase.objects.filter(purchase_number=purchase_number)
+            if self.instance:
+                qs = qs.exclude(pk=self.instance.pk)
+            if qs.exists():
+                raise serializers.ValidationError(
+                    {"purchase_number": "A purchase with this purchase_number already exists."}
+                )
+
+        if self.instance is None:
+            if not attrs.get("items"):
+                raise serializers.ValidationError({"items": "At least one purchase item is required."})
+        elif self.instance.status != Purchase.Status.DRAFT:
+            raise serializers.ValidationError("Only DRAFT purchases can be modified.")
+
+        return attrs
+
+    def _compute_payment_status(self, total: Decimal, paid: Decimal) -> str:
+        if paid >= total and total > Decimal("0.00"):
+            return Purchase.PaymentStatus.PAID
+        if paid > Decimal("0.00"):
+            return Purchase.PaymentStatus.PARTIAL
+        return Purchase.PaymentStatus.UNPAID
+
+    @transaction.atomic
+    def create(self, validated_data):
+        items_data = validated_data.pop("items")
+        if not validated_data.get("purchase_number"):
+            validated_data.pop("purchase_number", None)
+
+        discount = _q(validated_data.get("discount_amount", Decimal("0.00")))
+        tax = _q(validated_data.get("tax_amount", Decimal("0.00")))
+        paid = _q(validated_data.get("paid_amount", Decimal("0.00")))
+
+        subtotal = Decimal("0.00")
+        prepared_items = []
+        for item in items_data:
+            line_total = _q(Decimal(item["unit_cost"]) * int(item["quantity"]))
+            subtotal += line_total
+            prepared_items.append(
+                {
+                    "variant": item["variant"],
+                    "quantity": int(item["quantity"]),
+                    "unit_cost": _q(item["unit_cost"]),
+                    "line_total": line_total,
+                }
+            )
+
+        subtotal = _q(subtotal)
+        total = _q(max(Decimal("0.00"), subtotal - discount + tax))
+        payment_status = self._compute_payment_status(total, paid)
+
+        request = self.context.get("request")
+        created_by = request.user if request and request.user.is_authenticated else None
+
+        purchase = Purchase.objects.create(
+            subtotal=subtotal,
+            total_amount=total,
+            payment_status=payment_status,
+            created_by=created_by,
+            **validated_data,
+        )
+        PurchaseItem.objects.bulk_create(
+            [PurchaseItem(purchase=purchase, **item) for item in prepared_items]
+        )
+        return purchase
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        items_data = validated_data.pop("items", None)
+        if not validated_data.get("purchase_number"):
+            validated_data.pop("purchase_number", None)
+
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+
+        if items_data is not None:
+            if not items_data:
+                raise serializers.ValidationError({"items": "At least one purchase item is required."})
+            instance.items.all().delete()
+            subtotal = Decimal("0.00")
+            new_items = []
+            for item in items_data:
+                line_total = _q(Decimal(item["unit_cost"]) * int(item["quantity"]))
+                subtotal += line_total
+                new_items.append(
+                    PurchaseItem(
+                        purchase=instance,
+                        variant=item["variant"],
+                        quantity=int(item["quantity"]),
+                        unit_cost=_q(item["unit_cost"]),
+                        line_total=line_total,
+                    )
+                )
+            PurchaseItem.objects.bulk_create(new_items)
+            instance.subtotal = _q(subtotal)
+
+        instance.total_amount = _q(
+            max(Decimal("0.00"), instance.subtotal - instance.discount_amount + instance.tax_amount)
+        )
+        instance.payment_status = self._compute_payment_status(
+            instance.total_amount, instance.paid_amount
+        )
+        instance.save()
+        return instance
+
+
+# ---------------------------------------------------------------------------
+# Sales & Offline Sync
+# ---------------------------------------------------------------------------
+
+
+class SaleItemSerializer(serializers.ModelSerializer):
+    sku = serializers.CharField(source="variant.sku", read_only=True)
+    barcode = serializers.CharField(source="variant.barcode", read_only=True)
+    product_name = serializers.CharField(source="variant.product.name", read_only=True)
+
+    class Meta:
+        model = SaleItem
+        fields = (
+            "id",
+            "variant",
+            "sku",
+            "barcode",
+            "product_name",
+            "quantity",
+            "unit_price",
+            "discount_amount",
+            "vat_amount",
+            "line_total",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class SalePaymentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SalePayment
+        fields = ("id", "method", "amount", "reference_no", "created_at", "updated_at")
+        read_only_fields = fields
+
+
+class SaleSerializer(serializers.ModelSerializer):
+    branch_code = serializers.CharField(source="branch.code", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    customer_name = serializers.CharField(source="customer.name", read_only=True, default=None)
+    customer_phone = serializers.CharField(source="customer.phone", read_only=True, default=None)
+    cashier_username = serializers.CharField(
+        source="cashier.user.username",
+        read_only=True,
+        default=None,
+    )
+    items = SaleItemSerializer(many=True, read_only=True)
+    payments = SalePaymentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Sale
+        fields = (
+            "id",
+            "client_sale_uuid",
+            "invoice_number",
+            "branch",
+            "branch_code",
+            "branch_name",
+            "shift",
+            "customer",
+            "customer_name",
+            "customer_phone",
+            "cashier",
+            "cashier_username",
+            "sale_type",
+            "subtotal",
+            "discount_amount",
+            "vat_amount",
+            "total_amount",
+            "paid_amount",
+            "change_amount",
+            "status",
+            "is_offline_synced",
+            "has_stock_discrepancy",
+            "sold_at",
+            "notes",
+            "items",
+            "payments",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class SaleItemInputSerializer(serializers.Serializer):
+    variant = serializers.PrimaryKeyRelatedField(queryset=ProductVariant.objects.all())
+    quantity = serializers.IntegerField(min_value=1)
+    unit_price = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+    )
+    discount_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        default=Decimal("0.00"),
+    )
+    vat_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+    )
+
+
+class SalePaymentInputSerializer(serializers.Serializer):
+    method = serializers.ChoiceField(choices=SalePayment.Method.choices)
+    amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+    )
+    reference_no = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+
+
+class SaleCreateSerializer(serializers.Serializer):
+    client_sale_uuid = serializers.UUIDField(required=False, allow_null=True)
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all())
+    shift = serializers.PrimaryKeyRelatedField(
+        queryset=CashRegisterShift.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    customer = serializers.PrimaryKeyRelatedField(
+        queryset=Customer.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    sale_type = serializers.ChoiceField(
+        choices=Sale.SaleType.choices,
+        default=Sale.SaleType.RETAIL,
+    )
+    discount_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        default=Decimal("0.00"),
+    )
+    status = serializers.ChoiceField(
+        choices=[Sale.Status.COMPLETED, Sale.Status.HOLD],
+        default=Sale.Status.COMPLETED,
+    )
+    is_offline_synced = serializers.BooleanField(default=False)
+    sold_at = serializers.DateTimeField(required=False)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    items = SaleItemInputSerializer(many=True)
+    payments = SalePaymentInputSerializer(many=True, required=False, default=list)
+
+    def validate_items(self, value):
+        if not value:
+            raise serializers.ValidationError("At least one sale item is required.")
+        return value
+
+
+class SaleBatchSyncSerializer(serializers.Serializer):
+    sales = SaleCreateSerializer(many=True)
+
+    def validate_sales(self, value):
+        if not value:
+            raise serializers.ValidationError("Provide at least one sale to sync.")
+        return value
+
+
+class SaleBatchSyncErrorSerializer(serializers.Serializer):
+    index = serializers.IntegerField()
+    client_sale_uuid = serializers.UUIDField(allow_null=True)
+    detail = serializers.CharField()
+
+
+class SaleBatchSyncResponseSerializer(serializers.Serializer):
+    synced_count = serializers.IntegerField()
+    discrepancy_count = serializers.IntegerField()
+    synced = SaleSerializer(many=True)
+    errors = SaleBatchSyncErrorSerializer(many=True)
+
+
+class SaleVoidSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+# ---------------------------------------------------------------------------
+# Sale Returns
+# ---------------------------------------------------------------------------
+
+
+class SaleReturnItemSerializer(serializers.ModelSerializer):
+    sku = serializers.CharField(source="variant.sku", read_only=True)
+    product_name = serializers.CharField(source="variant.product.name", read_only=True)
+
+    class Meta:
+        model = SaleReturnItem
+        fields = (
+            "id",
+            "variant",
+            "sku",
+            "product_name",
+            "quantity",
+            "refund_amount",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class SaleReturnSerializer(serializers.ModelSerializer):
+    original_invoice_number = serializers.CharField(
+        source="original_sale.invoice_number",
+        read_only=True,
+    )
+    branch_code = serializers.CharField(source="branch.code", read_only=True)
+    processed_by_username = serializers.CharField(
+        source="processed_by.user.username",
+        read_only=True,
+        default=None,
+    )
+    items = SaleReturnItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = SaleReturn
+        fields = (
+            "id",
+            "return_number",
+            "original_sale",
+            "original_invoice_number",
+            "branch",
+            "branch_code",
+            "processed_by",
+            "processed_by_username",
+            "return_type",
+            "total_refund_amount",
+            "reason",
+            "items",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class SaleReturnItemInputSerializer(serializers.Serializer):
+    variant = serializers.PrimaryKeyRelatedField(queryset=ProductVariant.objects.all())
+    quantity = serializers.IntegerField(min_value=1)
+    refund_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+    )
+
+
+class SaleReturnCreateSerializer(serializers.Serializer):
+    original_sale = serializers.PrimaryKeyRelatedField(queryset=Sale.objects.all())
+    return_type = serializers.ChoiceField(
+        choices=SaleReturn.ReturnType.choices,
+        default=SaleReturn.ReturnType.REFUND,
+    )
+    reason = serializers.CharField(required=False, allow_blank=True, default="")
+    items = SaleReturnItemInputSerializer(many=True)
+
+    def validate_items(self, value):
+        if not value:
+            raise serializers.ValidationError("At least one return item is required.")
+        return value

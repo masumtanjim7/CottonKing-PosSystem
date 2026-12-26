@@ -12,6 +12,7 @@ def adjust_stock(
     user,
     reference_id: str = "",
     notes: str = "",
+    allow_negative: bool = False,
 ) -> StockMovement:
     """
     Atomically adjust BranchStock for (branch, variant) using row-level locking
@@ -41,7 +42,7 @@ def adjust_stock(
         )
 
     new_balance = stock.quantity + quantity_change
-    if new_balance < 0:
+    if not allow_negative and new_balance < 0:
         raise ValueError(
             f"Insufficient stock for {variant.sku} at {branch.code}: "
             f"available {stock.quantity}, requested change {quantity_change}."

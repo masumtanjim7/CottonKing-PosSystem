@@ -56,6 +56,8 @@ INSTALLED_APPS = [
     "core",
     "catalog",
     "inventory",
+    "parties",
+    "transactions",
 ]
 
 MIDDLEWARE = [
