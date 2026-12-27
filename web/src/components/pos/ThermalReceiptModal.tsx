@@ -7,6 +7,7 @@ import type { ReceiptData } from "@/types/pos";
 interface ThermalReceiptModalProps {
   receipt: ReceiptData | null;
   onNewSale: () => void;
+  closeLabel?: string;
 }
 
 function fmt(val: number): string {
@@ -16,6 +17,7 @@ function fmt(val: number): string {
 export default function ThermalReceiptModal({
   receipt,
   onNewSale,
+  closeLabel = "New Sale",
 }: ThermalReceiptModalProps) {
   if (!receipt) return null;
 
@@ -214,7 +216,7 @@ export default function ThermalReceiptModal({
             className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2.5 text-xs font-bold text-slate-950 transition cursor-pointer"
           >
             <PlusCircle className="h-4 w-4" />
-            <span>New Sale</span>
+            <span>{closeLabel}</span>
           </button>
         </div>
       </div>

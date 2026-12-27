@@ -408,3 +408,102 @@ export interface ReceiptData {
   receipt_footer: string;
   tax_registration_no: string;
 }
+
+export type ReturnType = "REFUND" | "EXCHANGE";
+
+export interface SaleReturnItemAPI {
+  id: string;
+  variant: string;
+  sku: string;
+  product_name: string;
+  quantity: number;
+  refund_amount: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SaleReturnAPI {
+  id: string;
+  return_number: string;
+  original_sale: string;
+  original_invoice_number: string;
+  branch: string;
+  branch_code: string;
+  processed_by: string | null;
+  processed_by_username: string | null;
+  return_type: ReturnType;
+  total_refund_amount: string;
+  reason: string;
+  items: SaleReturnItemAPI[];
+  created_at: string;
+  updated_at: string;
+}
+
+export type PurchaseStatus = "DRAFT" | "RECEIVED" | "CANCELLED";
+export type PurchasePaymentStatus = "UNPAID" | "PARTIAL" | "PAID";
+
+export interface PurchaseItemAPI {
+  id: string;
+  variant: string;
+  sku: string;
+  product_name: string;
+  quantity: number;
+  unit_cost: string;
+  line_total: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PurchaseAPI {
+  id: string;
+  purchase_number: string;
+  branch: string;
+  branch_code: string;
+  vendor: string;
+  vendor_name: string;
+  status: PurchaseStatus;
+  subtotal: string;
+  discount_amount: string;
+  tax_amount: string;
+  total_amount: string;
+  paid_amount: string;
+  payment_status: PurchasePaymentStatus;
+  notes: string;
+  created_by: number | null;
+  created_by_username: string | null;
+  items: PurchaseItemAPI[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerGroupAPI {
+  id: string;
+  name: string;
+  default_discount_percent: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VendorGroupAPI {
+  id: string;
+  name: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VendorAPI {
+  id: string;
+  name: string;
+  company_name: string;
+  phone: string;
+  email: string;
+  address: string;
+  group: string | null;
+  group_name: string | null;
+  payable_balance: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
