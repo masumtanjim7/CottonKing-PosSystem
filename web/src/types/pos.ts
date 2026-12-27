@@ -336,6 +336,18 @@ export type SaleType = "RETAIL" | "WHOLESALE";
 
 export type DeliveryStatus = "PENDING" | "DISPATCHED" | "DELIVERED" | "RETURNED";
 
+export type GrnStatus = "PENDING" | "RECEIVED" | "DISCREPANCY";
+
+export type BillSubmissionStatus =
+  | "NOT_SUBMITTED"
+  | "SUBMITTED"
+  | "RETURNED"
+  | "PAID";
+
+export type TopSheetStatus = "DRAFT" | "SUBMITTED" | "RETURNED" | "SETTLED";
+
+export type TopSheetItemStatus = "SUBMITTED" | "RETURNED_CANCELLED";
+
 export type PaymentMethod =
   | "CASH"
   | "CARD"
@@ -505,6 +517,15 @@ export interface SaleResponse {
   delivery_address: string;
   delivered_by: string;
   vehicle_no: string;
+  grn_number?: string;
+  grn_received_date?: string | null;
+  grn_received_amount?: string | null;
+  grn_discrepancy_amount?: string;
+  grn_status?: GrnStatus;
+  grn_notes?: string;
+  bill_submission_status?: BillSubmissionStatus;
+  bill_submitted_date?: string | null;
+  top_sheet_number?: string | null;
   is_offline_synced: boolean;
   has_stock_discrepancy: boolean;
   sold_at: string;
@@ -589,6 +610,61 @@ export interface CustomerPaymentAPI {
   notes: string;
   received_by: number | null;
   received_by_username: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MissingGrnSaleAPI {
+  id: string;
+  chalan_number: string | null;
+  invoice_number: string;
+  po_number: string;
+  customer_name: string | null;
+  outlet_name: string | null;
+  sold_at: string;
+  total_amount: string;
+}
+
+export interface MissingGrnAlertResponse {
+  missing_count: number;
+  chalans: MissingGrnSaleAPI[];
+}
+
+export interface TopSheetItemAPI {
+  id: string;
+  sale: string;
+  chalan_number: string | null;
+  invoice_number: string;
+  outlet_name: string | null;
+  po_number: string;
+  grn_number: string;
+  grn_status: GrnStatus;
+  sold_at: string;
+  original_amount: string;
+  grn_received_amount: string | null;
+  payable_amount: string;
+  status: TopSheetItemStatus;
+  returned_reason: string;
+  returned_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TopSheetAPI {
+  id: string;
+  top_sheet_number: string;
+  customer: string;
+  customer_name: string;
+  customer_phone: string;
+  submit_date: string;
+  status: TopSheetStatus;
+  total_chalan_amount: string;
+  total_grn_amount: string;
+  active_item_count: number;
+  notes: string;
+  created_by: number | null;
+  created_by_username: string | null;
+  items: TopSheetItemAPI[];
   created_at: string;
   updated_at: string;
 }

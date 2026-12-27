@@ -12,6 +12,8 @@ from .models import (
     SalePayment,
     SaleReturn,
     SaleReturnItem,
+    TopSheet,
+    TopSheetItem,
 )
 
 
@@ -126,11 +128,16 @@ class SaleAdmin(admin.ModelAdmin):
         "due_amount",
         "status",
         "delivery_status",
+        "grn_number",
+        "grn_status",
+        "bill_submission_status",
         "sold_at",
     )
     list_filter = (
         "status",
         "delivery_status",
+        "grn_status",
+        "bill_submission_status",
         "sale_type",
         "branch",
         "is_offline_synced",
@@ -141,6 +148,7 @@ class SaleAdmin(admin.ModelAdmin):
         "invoice_number",
         "chalan_number",
         "po_number",
+        "grn_number",
         "field_order__order_number",
         "client_sale_uuid",
         "customer__name",
@@ -219,3 +227,36 @@ class CustomerPaymentAdmin(admin.ModelAdmin):
     date_hierarchy = "payment_date"
     autocomplete_fields = ("customer", "sale", "received_by")
     readonly_fields = ("id", "created_at", "updated_at")
+
+
+class TopSheetItemInline(admin.TabularInline):
+    model = TopSheetItem
+    extra = 0
+    autocomplete_fields = ("sale",)
+    fields = ("sale", "status", "returned_reason", "returned_at")
+
+
+@admin.register(TopSheet)
+class TopSheetAdmin(admin.ModelAdmin):
+    list_display = (
+        "top_sheet_number",
+        "customer",
+        "submit_date",
+        "status",
+        "total_chalan_amount",
+        "total_grn_amount",
+        "created_by",
+        "created_at",
+    )
+    list_filter = ("status", "customer", "submit_date")
+    search_fields = (
+        "top_sheet_number",
+        "customer__name",
+        "items__sale__chalan_number",
+        "items__sale__grn_number",
+        "notes",
+    )
+    date_hierarchy = "submit_date"
+    autocomplete_fields = ("customer", "created_by")
+    readonly_fields = ("id", "created_at", "updated_at")
+    inlines = [TopSheetItemInline]

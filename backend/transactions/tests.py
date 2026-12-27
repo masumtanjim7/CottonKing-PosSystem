@@ -509,3 +509,148 @@ class TransactionsAPITest(TestCase):
         dir_resp = self.client.get("/api/v1/core/staff/directory/")
         self.assertEqual(dir_resp.status_code, status.HTTP_200_OK)
         self.assertGreaterEqual(len(dir_resp.data), 4)
+
+    def test_grn_reconciliation_missing_alert_top_sheet_and_cancel_flow(self):
+        self.client.force_authenticate(user=self.admin)
+
+        BranchStock.objects.update_or_create(
+            branch=self.branch,
+            variant=self.variant,
+            defaults={"quantity": 200},
+        )
+        outlet = CustomerOutlet.objects.create(
+            customer=self.customer,
+            name="Shwapno Mirpur 10",
+            outlet_code="SHW-M10",
+            address="Mirpur 10, Dhaka",
+        )
+
+        # Create 2 wholesale sales (each 10 * 400 + 5% VAT = 4200, full DUE)
+        s1 = self.client.post(
+            "/api/v1/transactions/sales/",
+            {
+                "branch": str(self.branch.id),
+                "customer": str(self.customer.id),
+                "outlet": str(outlet.id),
+                "sale_type": "WHOLESALE",
+                "items": [{"variant": str(self.variant.id), "quantity": 10}],
+                "payments": [{"method": "DUE", "amount": "4200.00"}],
+            },
+            format="json",
+        ).data
+        s2 = self.client.post(
+            "/api/v1/transactions/sales/",
+            {
+                "branch": str(self.branch.id),
+                "customer": str(self.customer.id),
+                "outlet": str(outlet.id),
+                "sale_type": "WHOLESALE",
+                "items": [{"variant": str(self.variant.id), "quantity": 10}],
+                "payments": [{"method": "DUE", "amount": "4200.00"}],
+            },
+            format="json",
+        ).data
+
+        # Missing GRN Alert detects both chalans for this outlet
+        alert_resp = self.client.get(
+            f"/api/v1/transactions/sales/missing-grn-alert/?outlet={outlet.id}"
+        )
+        self.assertEqual(alert_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(alert_resp.data["missing_count"], 2)
+
+        # Record short-received GRN on s1 (4200 original, 3700 received -> 500 discrepancy)
+        grn1 = self.client.post(
+            f"/api/v1/transactions/sales/{s1['id']}/record-grn/",
+            {
+                "grn_number": "GRN-SHW-001",
+                "grn_received_amount": "3700.00",
+                "po_number": "PO-SHW-771",
+                "grn_notes": "Short 1 carton",
+            },
+            format="json",
+        )
+        self.assertEqual(grn1.status_code, status.HTTP_200_OK)
+        # Original total_amount untouched!
+        self.assertEqual(grn1.data["total_amount"], "4200.00")
+        self.assertEqual(grn1.data["grn_received_amount"], "3700.00")
+        self.assertEqual(grn1.data["grn_discrepancy_amount"], "500.00")
+        self.assertEqual(grn1.data["grn_status"], Sale.GrnStatus.DISCREPANCY)
+        self.assertEqual(grn1.data["due_amount"], "3700.00")
+
+        # Customer credit_balance reduced by 500 (8400 -> 7900)
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.credit_balance, Decimal("7900.00"))
+
+        # Balanced GRN Discrepancy journal entry posted (Debit 4100, Credit 1100)
+        je = JournalEntry.objects.get(
+            reference_type="GRN_DISCREPANCY",
+            reference_id=s1["chalan_number"],
+        )
+        self.assertEqual(je.lines.get(debit__gt=0).account.code, "4100")
+        self.assertEqual(je.lines.get(debit__gt=0).debit, Decimal("500.00"))
+        self.assertEqual(je.lines.get(credit__gt=0).account.code, "1100")
+        self.assertEqual(je.lines.get(credit__gt=0).credit, Decimal("500.00"))
+
+        # Record full GRN on s2
+        grn2 = self.client.post(
+            f"/api/v1/transactions/sales/{s2['id']}/record-grn/",
+            {"grn_number": "GRN-SHW-002"},
+            format="json",
+        )
+        self.assertEqual(grn2.status_code, status.HTTP_200_OK)
+        self.assertEqual(grn2.data["grn_status"], Sale.GrnStatus.RECEIVED)
+
+        # Missing GRN Alert is now 0!
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/transactions/sales/missing-grn-alert/?outlet={outlet.id}"
+            ).data["missing_count"],
+            0,
+        )
+
+        # Bundle both into a Top Sheet
+        ts_resp = self.client.post(
+            "/api/v1/transactions/top-sheets/",
+            {
+                "customer": str(self.customer.id),
+                "sale_ids": [s1["id"], s2["id"]],
+                "notes": "Weekly head office bill submission",
+            },
+            format="json",
+        )
+        self.assertEqual(ts_resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(ts_resp.data["top_sheet_number"].startswith("TS-"))
+        self.assertEqual(ts_resp.data["total_chalan_amount"], "8400.00")
+        self.assertEqual(ts_resp.data["total_grn_amount"], "7900.00")
+
+        # 360 lookup returns Top Sheet #, GRN #, PO #, and Bill Status
+        lookup = self.client.get(
+            f"/api/v1/transactions/sales/lookup-chalan/?chalan={s1['chalan_number']}"
+        )
+        self.assertEqual(lookup.status_code, status.HTTP_200_OK)
+        self.assertEqual(lookup.data["grn_number"], "GRN-SHW-001")
+        self.assertEqual(lookup.data["top_sheet_number"], ts_resp.data["top_sheet_number"])
+        self.assertEqual(lookup.data["bill_submission_status"], "SUBMITTED")
+
+        # Cancel/return item 1 from Top Sheet so it can be re-submitted later
+        item1_id = ts_resp.data["items"][0]["id"]
+        cancel_resp = self.client.post(
+            f"/api/v1/transactions/top-sheets/{ts_resp.data['id']}/cancel-item/",
+            {"item_id": item1_id, "reason": "Missing buyer seal"},
+            format="json",
+        )
+        self.assertEqual(cancel_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(cancel_resp.data["total_grn_amount"], "4200.00")
+        self.assertEqual(
+            Sale.objects.get(pk=s1["id"]).bill_submission_status,
+            Sale.BillSubmissionStatus.RETURNED,
+        )
+
+        # Freed chalan can now be included in a brand new Top Sheet!
+        ts2 = self.client.post(
+            "/api/v1/transactions/top-sheets/",
+            {"customer": str(self.customer.id), "sale_ids": [s1["id"]]},
+            format="json",
+        )
+        self.assertEqual(ts2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(ts2.data["total_grn_amount"], "3700.00")

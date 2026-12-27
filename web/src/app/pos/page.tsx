@@ -10,12 +10,15 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   Barcode,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   CreditCard,
   Loader2,
@@ -55,6 +58,7 @@ import type {
   BusinessSetting,
   CashRegisterShift,
   FieldOrderAPI,
+  MissingGrnAlertResponse,
   ReceiptData,
   SaleType,
   StaffDirectoryOption,
@@ -180,6 +184,13 @@ function PosTerminalContent() {
     []
   );
   const loadedQueryOrderRef = useRef<string | null>(null);
+
+  // Automatic Missing GRN Alert when Outlet or Wholesale Customer is selected
+  const [missingGrnAlert, setMissingGrnAlert] = useState<{
+    key: string;
+    data: MissingGrnAlertResponse;
+  } | null>(null);
+  const [missingGrnExpanded, setMissingGrnExpanded] = useState(false);
 
   // Search, scanner & filter state
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
@@ -511,6 +522,45 @@ function PosTerminalContent() {
     () => customerOutlets.find((o) => o.id === selectedOutletId) ?? null,
     [customerOutlets, selectedOutletId]
   );
+
+  // Automatic Missing GRN check whenever an Outlet or Wholesale Customer is selected
+  const grnAlertQueryKey = selectedOutletId
+    ? `outlet:${selectedOutletId}`
+    : selectedCustomerId &&
+      (saleType === "WHOLESALE" ||
+        (selectedCustomer?.outlets?.length ?? 0) > 0 ||
+        selectedCustomer?.group_name?.toLowerCase().includes("wholesale"))
+    ? `customer:${selectedCustomerId}`
+    : "";
+
+  useEffect(() => {
+    if (!hasHydrated || !accessToken || !isOnline || !grnAlertQueryKey) return;
+    let active = true;
+    const [kind, id] = grnAlertQueryKey.split(":");
+    const params = kind === "outlet" ? { outlet: id } : { customer: id };
+
+    api
+      .get<MissingGrnAlertResponse>("/transactions/sales/missing-grn-alert/", {
+        params,
+      })
+      .then(({ data }) => {
+        if (active) {
+          setMissingGrnAlert({ key: grnAlertQueryKey, data });
+        }
+      })
+      .catch(() => {
+        // non-blocking
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [hasHydrated, accessToken, isOnline, grnAlertQueryKey]);
+
+  const activeMissingGrn =
+    grnAlertQueryKey && missingGrnAlert?.key === grnAlertQueryKey
+      ? missingGrnAlert.data
+      : null;
 
   // Map variantId -> quantity currently in cart (for card badges)
   const cartQtyByVariant = useMemo(() => {
@@ -1307,6 +1357,66 @@ function PosTerminalContent() {
                 <span>Resume ({heldCarts.length})</span>
               </button>
             </div>
+
+            {/* Automatic Missing GRN Warning Banner */}
+            {activeMissingGrn && activeMissingGrn.missing_count > 0 && (
+              <div className="rounded-xl border border-amber-500/50 bg-amber-500/15 p-3 text-xs text-amber-100 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold text-amber-200 leading-snug">
+                        Missing GRN Alert: {activeMissingGrn.missing_count}{" "}
+                        previous Chalan
+                        {activeMissingGrn.missing_count !== 1 ? "s" : ""} for{" "}
+                        {selectedOutlet ? "this outlet" : "this client"} have no
+                        GRN yet
+                      </p>
+                      <Link
+                        href="/grn-topsheet"
+                        className="text-[10px] font-semibold text-amber-300 underline hover:text-amber-100"
+                      >
+                        Open GRN &amp; Top Sheets →
+                      </Link>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMissingGrnExpanded((prev) => !prev)}
+                    aria-label="Toggle missing GRN chalans"
+                    className="rounded-lg p-1 text-amber-300 hover:bg-amber-500/20 cursor-pointer shrink-0"
+                  >
+                    {missingGrnExpanded ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                {missingGrnExpanded && (
+                  <div className="max-h-32 overflow-y-auto space-y-1 border-t border-amber-500/30 pt-2">
+                    {activeMissingGrn.chalans.map((ch) => (
+                      <div
+                        key={ch.id}
+                        className="flex items-center justify-between gap-2 text-[11px] font-mono"
+                      >
+                        <span className="font-bold text-amber-200 truncate">
+                          {ch.chalan_number || ch.invoice_number}
+                        </span>
+                        <span className="text-amber-200/80 shrink-0">
+                          {new Date(ch.sold_at).toLocaleDateString("en-GB", {
+                            day: "2-digit",
+                            month: "short",
+                          })}{" "}
+                          • {formatBDT(ch.total_amount)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Cart Items List */}

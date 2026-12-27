@@ -29,6 +29,12 @@ def generate_fallback_order_number() -> str:
     return f"ORD-{date_part}-{suffix}"
 
 
+def generate_fallback_top_sheet_number() -> str:
+    date_part = timezone.localdate().strftime("%Y%m%d")
+    suffix = uuid.uuid4().hex[:6].upper()
+    return f"TS-{date_part}-{suffix}"
+
+
 class CashRegisterShift(TimeStampedModel):
     class Status(models.TextChoices):
         OPEN = "OPEN", "Open"
@@ -322,6 +328,17 @@ class Sale(TimeStampedModel):
         DELIVERED = "DELIVERED", "Delivered"
         RETURNED = "RETURNED", "Returned"
 
+    class GrnStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        RECEIVED = "RECEIVED", "Received"
+        DISCREPANCY = "DISCREPANCY", "Discrepancy"
+
+    class BillSubmissionStatus(models.TextChoices):
+        NOT_SUBMITTED = "NOT_SUBMITTED", "Not Submitted"
+        SUBMITTED = "SUBMITTED", "Submitted"
+        RETURNED = "RETURNED", "Returned"
+        PAID = "PAID", "Paid"
+
     client_sale_uuid = models.UUIDField(
         unique=True,
         null=True,
@@ -458,6 +475,34 @@ class Sale(TimeStampedModel):
     delivery_address = models.TextField(blank=True)
     delivered_by = models.CharField(max_length=120, blank=True)
     vehicle_no = models.CharField(max_length=50, blank=True)
+    grn_number = models.CharField(max_length=64, blank=True, db_index=True)
+    grn_received_date = models.DateField(null=True, blank=True)
+    grn_received_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Actual amount accepted by buyer on GRN; original total_amount is never overwritten.",
+    )
+    grn_discrepancy_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    grn_status = models.CharField(
+        max_length=20,
+        choices=GrnStatus.choices,
+        default=GrnStatus.PENDING,
+        db_index=True,
+    )
+    grn_notes = models.TextField(blank=True)
+    bill_submission_status = models.CharField(
+        max_length=20,
+        choices=BillSubmissionStatus.choices,
+        default=BillSubmissionStatus.NOT_SUBMITTED,
+        db_index=True,
+    )
+    bill_submitted_date = models.DateField(null=True, blank=True)
     is_offline_synced = models.BooleanField(default=False)
     has_stock_discrepancy = models.BooleanField(default=False)
     sold_at = models.DateTimeField(default=timezone.now)
@@ -682,3 +727,90 @@ class CustomerPayment(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.receipt_number} | {self.customer.name} ({self.amount})"
+
+
+class TopSheet(TimeStampedModel):
+    """B2B Bill Submission Top Sheet bundling multiple Chalans/GRNs for client Head Office."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        SUBMITTED = "SUBMITTED", "Submitted"
+        RETURNED = "RETURNED", "Returned"
+        SETTLED = "SETTLED", "Settled"
+
+    top_sheet_number = models.CharField(
+        max_length=32,
+        unique=True,
+        db_index=True,
+    )
+    customer = models.ForeignKey(
+        "parties.Customer",
+        on_delete=models.PROTECT,
+        related_name="top_sheets",
+    )
+    submit_date = models.DateField(default=timezone.localdate, db_index=True)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.SUBMITTED,
+        db_index=True,
+    )
+    total_chalan_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    total_grn_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_top_sheets",
+    )
+
+    class Meta:
+        ordering = ["-submit_date", "-created_at"]
+
+    def save(self, *args, **kwargs):
+        if not self.top_sheet_number:
+            self.top_sheet_number = generate_fallback_top_sheet_number()
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"{self.top_sheet_number} | {self.customer.name} ({self.total_grn_amount})"
+
+
+class TopSheetItem(TimeStampedModel):
+    class Status(models.TextChoices):
+        SUBMITTED = "SUBMITTED", "Submitted"
+        RETURNED_CANCELLED = "RETURNED_CANCELLED", "Returned / Cancelled"
+
+    top_sheet = models.ForeignKey(
+        TopSheet,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.PROTECT,
+        related_name="top_sheet_items",
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=Status.choices,
+        default=Status.SUBMITTED,
+    )
+    returned_reason = models.CharField(max_length=255, blank=True)
+    returned_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.top_sheet.top_sheet_number}: {self.sale.chalan_number or self.sale.invoice_number} [{self.status}]"

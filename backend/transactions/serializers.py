@@ -19,6 +19,8 @@ from .models import (
     SalePayment,
     SaleReturn,
     SaleReturnItem,
+    TopSheet,
+    TopSheetItem,
 )
 
 TWO_PLACES = Decimal("0.01")
@@ -477,6 +479,7 @@ class SaleSerializer(serializers.ModelSerializer):
     order_taker_name = serializers.SerializerMethodField()
     packer_name = serializers.SerializerMethodField()
     delivery_staff_name = serializers.SerializerMethodField()
+    top_sheet_number = serializers.SerializerMethodField()
     items = SaleItemSerializer(many=True, read_only=True)
     payments = SalePaymentSerializer(many=True, read_only=True)
 
@@ -521,6 +524,15 @@ class SaleSerializer(serializers.ModelSerializer):
             "delivery_address",
             "delivered_by",
             "vehicle_no",
+            "grn_number",
+            "grn_received_date",
+            "grn_received_amount",
+            "grn_discrepancy_amount",
+            "grn_status",
+            "grn_notes",
+            "bill_submission_status",
+            "bill_submitted_date",
+            "top_sheet_number",
             "is_offline_synced",
             "has_stock_discrepancy",
             "sold_at",
@@ -540,6 +552,15 @@ class SaleSerializer(serializers.ModelSerializer):
 
     def get_delivery_staff_name(self, obj) -> str | None:
         return _staff_display_name(obj.delivery_staff)
+
+    def get_top_sheet_number(self, obj) -> str | None:
+        items = list(obj.top_sheet_items.all())
+        active = [i for i in items if i.status == TopSheetItem.Status.SUBMITTED]
+        if active:
+            return active[-1].top_sheet.top_sheet_number
+        if items:
+            return items[-1].top_sheet.top_sheet_number
+        return None
 
 
 class SaleItemInputSerializer(serializers.Serializer):
@@ -832,3 +853,149 @@ class CustomerPaymentCreateSerializer(serializers.Serializer):
     reference_no = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
     payment_date = serializers.DateField(required=False)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+# ---------------------------------------------------------------------------
+# GRN Reconciliation & Top Sheets
+# ---------------------------------------------------------------------------
+
+
+class SaleRecordGrnSerializer(serializers.Serializer):
+    grn_number = serializers.CharField(max_length=64)
+    grn_received_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    po_number = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
+    grn_notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_grn_number(self, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("GRN number cannot be blank.")
+        return cleaned
+
+
+class MissingGrnSaleSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    chalan_number = serializers.CharField(allow_null=True)
+    invoice_number = serializers.CharField()
+    po_number = serializers.CharField()
+    customer_name = serializers.CharField(allow_null=True)
+    outlet_name = serializers.CharField(allow_null=True)
+    sold_at = serializers.DateTimeField()
+    total_amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+
+
+class MissingGrnAlertResponseSerializer(serializers.Serializer):
+    missing_count = serializers.IntegerField()
+    chalans = MissingGrnSaleSerializer(many=True)
+
+
+class TopSheetItemSerializer(serializers.ModelSerializer):
+    chalan_number = serializers.CharField(source="sale.chalan_number", read_only=True)
+    invoice_number = serializers.CharField(source="sale.invoice_number", read_only=True)
+    outlet_name = serializers.CharField(source="sale.outlet.name", read_only=True, default=None)
+    po_number = serializers.CharField(source="sale.po_number", read_only=True)
+    grn_number = serializers.CharField(source="sale.grn_number", read_only=True)
+    grn_status = serializers.CharField(source="sale.grn_status", read_only=True)
+    sold_at = serializers.DateTimeField(source="sale.sold_at", read_only=True)
+    original_amount = serializers.DecimalField(
+        source="sale.total_amount",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    grn_received_amount = serializers.DecimalField(
+        source="sale.grn_received_amount",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    payable_amount = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TopSheetItem
+        fields = (
+            "id",
+            "sale",
+            "chalan_number",
+            "invoice_number",
+            "outlet_name",
+            "po_number",
+            "grn_number",
+            "grn_status",
+            "sold_at",
+            "original_amount",
+            "grn_received_amount",
+            "payable_amount",
+            "status",
+            "returned_reason",
+            "returned_at",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+    def get_payable_amount(self, obj) -> str:
+        amt = (
+            obj.sale.grn_received_amount
+            if obj.sale.grn_received_amount is not None
+            else obj.sale.total_amount
+        )
+        return f"{_q(amt):.2f}"
+
+
+class TopSheetSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    customer_phone = serializers.CharField(source="customer.phone", read_only=True)
+    created_by_username = serializers.CharField(
+        source="created_by.username",
+        read_only=True,
+        default=None,
+    )
+    active_item_count = serializers.SerializerMethodField()
+    items = TopSheetItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = TopSheet
+        fields = (
+            "id",
+            "top_sheet_number",
+            "customer",
+            "customer_name",
+            "customer_phone",
+            "submit_date",
+            "status",
+            "total_chalan_amount",
+            "total_grn_amount",
+            "active_item_count",
+            "notes",
+            "created_by",
+            "created_by_username",
+            "items",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+    def get_active_item_count(self, obj) -> int:
+        return sum(1 for i in obj.items.all() if i.status == TopSheetItem.Status.SUBMITTED)
+
+
+class TopSheetCreateSerializer(serializers.Serializer):
+    customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all())
+    sale_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        allow_empty=False,
+    )
+    submit_date = serializers.DateField(required=False)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class TopSheetCancelItemSerializer(serializers.Serializer):
+    item_id = serializers.UUIDField()
+    reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")

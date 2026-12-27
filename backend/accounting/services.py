@@ -434,3 +434,47 @@ def post_customer_payment_entry(payment, user) -> JournalEntry | None:
         description=f"Customer payment {payment.receipt_number} from {payment.customer.name}",
         created_by=user,
     )
+
+
+@transaction.atomic
+def post_grn_discrepancy_entry(sale, discrepancy_amount: Decimal, user) -> JournalEntry | None:
+    """
+    Auto-post a GRN short-receive allowance to the General Ledger:
+      - Debit Sales Returns / Sales Allowance (4100)
+      - Credit Accounts Receivable (1100)
+    """
+    amount = _q(discrepancy_amount)
+    if amount <= Decimal("0.00"):
+        return None
+
+    ref_id = sale.chalan_number or sale.invoice_number
+    existing = JournalEntry.objects.filter(
+        reference_type="GRN_DISCREPANCY",
+        reference_id=ref_id,
+    ).first()
+    if existing is not None:
+        return existing
+
+    accounts = ensure_default_accounts()
+    lines = [
+        {
+            "account": accounts["4100"],
+            "debit": amount,
+            "notes": f"GRN short-receive allowance ({sale.grn_number or ref_id})",
+        },
+        {
+            "account": accounts["1100"],
+            "credit": amount,
+            "notes": f"Receivable reduction for GRN discrepancy on {ref_id}",
+        },
+    ]
+
+    return create_balanced_entry(
+        lines=lines,
+        date=sale.grn_received_date or timezone.localdate(),
+        branch=sale.branch,
+        reference_type="GRN_DISCREPANCY",
+        reference_id=ref_id,
+        description=f"Auto-posted GRN discrepancy for {ref_id} (GRN: {sale.grn_number})",
+        created_by=user,
+    )

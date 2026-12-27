@@ -23,6 +23,8 @@ from .models import (
     Purchase,
     Sale,
     SaleReturn,
+    TopSheet,
+    TopSheetItem,
 )
 from .serializers import (
     CashRegisterShiftSerializer,
@@ -30,26 +32,34 @@ from .serializers import (
     CustomerPaymentSerializer,
     FieldOrderCreateSerializer,
     FieldOrderSerializer,
+    MissingGrnAlertResponseSerializer,
     PurchaseSerializer,
     SaleBatchSyncResponseSerializer,
     SaleBatchSyncSerializer,
     SaleCreateSerializer,
     SaleDeliveryUpdateSerializer,
+    SaleRecordGrnSerializer,
     SaleReturnCreateSerializer,
     SaleReturnSerializer,
     SaleSerializer,
     SaleVoidSerializer,
     ShiftCloseSerializer,
     ShiftOpenSerializer,
+    TopSheetCancelItemSerializer,
+    TopSheetCreateSerializer,
+    TopSheetSerializer,
 )
 from .services import (
+    cancel_top_sheet_item,
     close_shift,
     complete_sale,
     create_field_order,
+    create_top_sheet,
     open_shift,
     process_sale_return,
     receive_purchase,
     record_customer_payment,
+    record_grn,
     void_sale,
 )
 
@@ -279,7 +289,7 @@ class SaleViewSet(
             "packer__user",
             "delivery_staff__user",
         )
-        .prefetch_related("items__variant__product", "payments")
+        .prefetch_related("items__variant__product", "payments", "top_sheet_items__top_sheet")
         .all()
     )
     serializer_class = SaleSerializer
@@ -297,6 +307,8 @@ class SaleViewSet(
         "sale_type",
         "status",
         "delivery_status",
+        "grn_status",
+        "bill_submission_status",
         "is_offline_synced",
         "has_stock_discrepancy",
     ]
@@ -304,6 +316,7 @@ class SaleViewSet(
         "invoice_number",
         "chalan_number",
         "po_number",
+        "grn_number",
         "field_order__order_number",
         "customer__name",
         "customer__phone",
@@ -433,7 +446,11 @@ class SaleViewSet(
             )
         sale = (
             self.get_queryset()
-            .filter(Q(chalan_number__iexact=code) | Q(invoice_number__iexact=code))
+            .filter(
+                Q(chalan_number__iexact=code)
+                | Q(invoice_number__iexact=code)
+                | Q(grn_number__iexact=code)
+            )
             .first()
         )
         if sale is None:
@@ -442,6 +459,92 @@ class SaleViewSet(
                 status=status.HTTP_404_NOT_FOUND,
             )
         return Response(SaleSerializer(sale).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="outlet",
+                type=OpenApiTypes.UUID,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="CustomerOutlet UUID to check missing GRNs.",
+            ),
+            OpenApiParameter(
+                name="customer",
+                type=OpenApiTypes.UUID,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Customer UUID to check missing GRNs.",
+            ),
+        ],
+        responses={200: MissingGrnAlertResponseSerializer},
+    )
+    @action(detail=False, methods=["get"], url_path="missing-grn-alert")
+    def missing_grn_alert_action(self, request):
+        outlet_id = request.query_params.get("outlet")
+        customer_id = request.query_params.get("customer")
+
+        qs = (
+            Sale.objects.select_related("customer", "outlet")
+            .filter(
+                sale_type=Sale.SaleType.WHOLESALE,
+                status=Sale.Status.COMPLETED,
+                grn_status=Sale.GrnStatus.PENDING,
+            )
+            .order_by("-sold_at")
+        )
+        if outlet_id:
+            qs = qs.filter(outlet_id=outlet_id)
+        elif customer_id:
+            qs = qs.filter(customer_id=customer_id)
+        else:
+            return Response({"missing_count": 0, "chalans": []}, status=status.HTTP_200_OK)
+
+        chalans = [
+            {
+                "id": s.id,
+                "chalan_number": s.chalan_number,
+                "invoice_number": s.invoice_number,
+                "po_number": s.po_number,
+                "customer_name": s.customer.name if s.customer_id else None,
+                "outlet_name": s.outlet.name if s.outlet_id else None,
+                "sold_at": s.sold_at,
+                "total_amount": s.total_amount,
+            }
+            for s in qs[:50]
+        ]
+        return Response(
+            {
+                "missing_count": qs.count(),
+                "chalans": chalans,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        request=SaleRecordGrnSerializer,
+        responses={200: SaleSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="record-grn")
+    def record_grn_action(self, request, pk=None):
+        sale = self.get_object()
+        serializer = SaleRecordGrnSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        try:
+            updated = record_grn(
+                sale=sale,
+                grn_number=data["grn_number"],
+                grn_received_amount=data.get("grn_received_amount"),
+                po_number=data.get("po_number", ""),
+                grn_notes=data.get("grn_notes", ""),
+                user=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(SaleSerializer(updated).data, status=status.HTTP_200_OK)
 
 
 @extend_schema(tags=["Returns"])
@@ -525,3 +628,75 @@ class CustomerPaymentViewSet(
             CustomerPaymentSerializer(payment).data,
             status=status.HTTP_201_CREATED,
         )
+
+
+@extend_schema(tags=["Top Sheets"])
+class TopSheetViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    queryset = (
+        TopSheet.objects.select_related("customer", "created_by")
+        .prefetch_related("items__sale__outlet")
+        .all()
+    )
+    serializer_class = TopSheetSerializer
+    permission_classes = [IsAuthenticated]
+    filterset_fields = ["customer", "status", "submit_date"]
+    search_fields = [
+        "top_sheet_number",
+        "customer__name",
+        "items__sale__chalan_number",
+        "items__sale__grn_number",
+        "notes",
+    ]
+    ordering_fields = ["submit_date", "total_grn_amount", "created_at"]
+
+    @extend_schema(
+        request=TopSheetCreateSerializer,
+        responses={201: TopSheetSerializer},
+    )
+    def create(self, request, *args, **kwargs):
+        serializer = TopSheetCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            top_sheet = create_top_sheet(
+                customer=data["customer"],
+                sale_ids=data["sale_ids"],
+                submit_date=data.get("submit_date"),
+                notes=data.get("notes", ""),
+                user=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(TopSheetSerializer(top_sheet).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(
+        request=TopSheetCancelItemSerializer,
+        responses={200: TopSheetSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="cancel-item")
+    def cancel_item_action(self, request, pk=None):
+        top_sheet = self.get_object()
+        serializer = TopSheetCancelItemSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        item = top_sheet.items.filter(id=data["item_id"]).first()
+        if item is None:
+            return Response(
+                {"detail": "TopSheet item not found on this Top Sheet."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        try:
+            updated_sheet = cancel_top_sheet_item(
+                item=item,
+                reason=data.get("reason", ""),
+                user=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(TopSheetSerializer(updated_sheet).data, status=status.HTTP_200_OK)

@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from accounting.services import (
     post_customer_payment_entry,
+    post_grn_discrepancy_entry,
     post_purchase_entry,
     post_return_entry,
     post_sale_entry,
@@ -28,6 +29,8 @@ from .models import (
     SalePayment,
     SaleReturn,
     SaleReturnItem,
+    TopSheet,
+    TopSheetItem,
 )
 
 TWO_PLACES = Decimal("0.01")
@@ -410,6 +413,11 @@ def complete_sale(validated_data: dict, user) -> Sale:
         if sale_type == Sale.SaleType.WHOLESALE
         else Sale.DeliveryStatus.DELIVERED
     )
+    default_grn_status = (
+        Sale.GrnStatus.PENDING
+        if sale_type == Sale.SaleType.WHOLESALE
+        else Sale.GrnStatus.RECEIVED
+    )
     delivery_status = validated_data.get("delivery_status") or default_delivery_status
     delivery_address = validated_data.get("delivery_address", "")
     if not delivery_address and outlet is not None:
@@ -516,6 +524,7 @@ def complete_sale(validated_data: dict, user) -> Sale:
                     delivery_address=delivery_address,
                     delivered_by=delivered_by,
                     vehicle_no=vehicle_no,
+                    grn_status=default_grn_status,
                     is_offline_synced=is_offline_synced,
                     has_stock_discrepancy=False,
                     sold_at=sold_at,
@@ -610,8 +619,284 @@ def complete_sale(validated_data: dict, user) -> Sale:
             "packer__user",
             "delivery_staff__user",
         )
-        .prefetch_related("items__variant__product", "payments")
+        .prefetch_related("items__variant__product", "payments", "top_sheet_items__top_sheet")
         .get(pk=sale.pk)
+    )
+
+
+def generate_top_sheet_number(submit_date=None) -> str:
+    dt = submit_date or timezone.localdate()
+    prefix = f"TS-{dt.strftime('%Y%m%d')}-"
+    last_ts = (
+        TopSheet.objects.filter(top_sheet_number__startswith=prefix)
+        .order_by("-top_sheet_number")
+        .values_list("top_sheet_number", flat=True)
+        .first()
+    )
+    next_seq = 1
+    if last_ts:
+        suffix = last_ts[len(prefix):]
+        if suffix.isdigit():
+            next_seq = int(suffix) + 1
+    return f"{prefix}{next_seq:04d}"
+
+
+@transaction.atomic
+def record_grn(
+    sale: Sale,
+    grn_number: str,
+    grn_received_amount: Decimal | None = None,
+    po_number: str = "",
+    grn_notes: str = "",
+    user=None,
+) -> Sale:
+    """
+    Record buyer GRN reconciliation against a Sale/Chalan atomically:
+      - Original sale.total_amount is NEVER overwritten.
+      - Computes grn_discrepancy_amount = max(total_amount - grn_received_amount, 0).
+      - Sets grn_status = DISCREPANCY if discrepancy > 0 else RECEIVED.
+      - If discrepancy > 0 (and not previously adjusted), reduces sale.due_amount and
+        customer.credit_balance by discrepancy and posts balanced Journal Entry
+        (Debit 4100 Sales Returns/Allowance, Credit 1100 Accounts Receivable).
+    """
+    locked_sale = (
+        Sale.objects.select_for_update(of=("self",))
+        .select_related("branch", "customer")
+        .get(pk=sale.pk)
+    )
+    cleaned_grn = (grn_number or "").strip()
+    if not cleaned_grn:
+        raise ValueError("GRN number is required.")
+
+    received_amt = (
+        _q(grn_received_amount)
+        if grn_received_amount is not None
+        else _q(locked_sale.total_amount)
+    )
+    if received_amt < Decimal("0.00"):
+        raise ValueError("GRN received amount cannot be negative.")
+
+    prev_discrepancy = _q(locked_sale.grn_discrepancy_amount)
+    discrepancy = _q(max(Decimal("0.00"), locked_sale.total_amount - received_amt))
+
+    locked_sale.grn_number = cleaned_grn
+    locked_sale.grn_received_date = timezone.localdate()
+    locked_sale.grn_received_amount = received_amt
+    locked_sale.grn_discrepancy_amount = discrepancy
+    locked_sale.grn_status = (
+        Sale.GrnStatus.DISCREPANCY
+        if discrepancy > Decimal("0.00")
+        else Sale.GrnStatus.RECEIVED
+    )
+    if po_number is not None and po_number.strip():
+        locked_sale.po_number = po_number.strip()
+    if grn_notes is not None:
+        locked_sale.grn_notes = grn_notes.strip()
+
+    update_fields = [
+        "grn_number",
+        "grn_received_date",
+        "grn_received_amount",
+        "grn_discrepancy_amount",
+        "grn_status",
+        "po_number",
+        "grn_notes",
+        "updated_at",
+    ]
+
+    if discrepancy > Decimal("0.00") and prev_discrepancy == Decimal("0.00"):
+        locked_sale.due_amount = _q(max(Decimal("0.00"), locked_sale.due_amount - discrepancy))
+        update_fields.append("due_amount")
+
+        if locked_sale.customer_id:
+            locked_customer = Customer.objects.select_for_update().get(pk=locked_sale.customer_id)
+            locked_customer.credit_balance = _q(
+                max(Decimal("0.00"), locked_customer.credit_balance - discrepancy)
+            )
+            locked_customer.save(update_fields=["credit_balance", "updated_at"])
+
+        locked_sale.save(update_fields=update_fields)
+        post_grn_discrepancy_entry(locked_sale, discrepancy, user)
+    else:
+        locked_sale.save(update_fields=update_fields)
+
+    return (
+        Sale.objects.select_related(
+            "branch",
+            "shift",
+            "customer",
+            "outlet",
+            "cashier__user",
+            "field_order",
+            "order_taker__user",
+            "packer__user",
+            "delivery_staff__user",
+        )
+        .prefetch_related("items__variant__product", "payments", "top_sheet_items__top_sheet")
+        .get(pk=locked_sale.pk)
+    )
+
+
+@transaction.atomic
+def create_top_sheet(
+    customer: Customer,
+    sale_ids: list,
+    submit_date=None,
+    notes: str = "",
+    user=None,
+) -> TopSheet:
+    """
+    Bundle selected Chalans for a B2B customer into a TopSheet for head-office bill submission.
+    """
+    unique_ids = list(dict.fromkeys(sale_ids))
+    if not unique_ids:
+        raise ValueError("Select at least one chalan to include in the Top Sheet.")
+
+    sales = list(
+        Sale.objects.select_for_update(of=("self",))
+        .select_related("customer", "outlet")
+        .filter(id__in=unique_ids)
+    )
+    if len(sales) != len(unique_ids):
+        raise ValueError("One or more selected chalans could not be found.")
+
+    sale_by_id = {s.id: s for s in sales}
+    ordered_sales = [sale_by_id[sid] for sid in unique_ids]
+
+    for s in ordered_sales:
+        if s.customer_id != customer.id:
+            raise ValueError(
+                f"Chalan {s.chalan_number or s.invoice_number} does not belong to {customer.name}."
+            )
+        if s.status != Sale.Status.COMPLETED:
+            raise ValueError(
+                f"Chalan {s.chalan_number or s.invoice_number} is {s.status} and cannot be submitted."
+            )
+        if s.bill_submission_status == Sale.BillSubmissionStatus.SUBMITTED:
+            raise ValueError(
+                f"Chalan {s.chalan_number or s.invoice_number} is already actively submitted in a Top Sheet."
+            )
+        if TopSheetItem.objects.filter(sale=s, status=TopSheetItem.Status.SUBMITTED).exists():
+            raise ValueError(
+                f"Chalan {s.chalan_number or s.invoice_number} already has an active Top Sheet item."
+            )
+
+    resolved_submit_date = submit_date or timezone.localdate()
+    total_chalan = _q(sum((s.total_amount for s in ordered_sales), Decimal("0.00")))
+    total_grn = _q(
+        sum(
+            (
+                s.grn_received_amount if s.grn_received_amount is not None else s.total_amount
+                for s in ordered_sales
+            ),
+            Decimal("0.00"),
+        )
+    )
+
+    top_sheet = None
+    for _ in range(5):
+        ts_number = generate_top_sheet_number(resolved_submit_date)
+        try:
+            with transaction.atomic():
+                top_sheet = TopSheet.objects.create(
+                    top_sheet_number=ts_number,
+                    customer=customer,
+                    submit_date=resolved_submit_date,
+                    status=TopSheet.Status.SUBMITTED,
+                    total_chalan_amount=total_chalan,
+                    total_grn_amount=total_grn,
+                    notes=(notes or "").strip(),
+                    created_by=user,
+                )
+            break
+        except IntegrityError:
+            continue
+
+    if top_sheet is None:
+        raise ValueError("Unable to generate a unique Top Sheet number. Please retry.")
+
+    TopSheetItem.objects.bulk_create(
+        [
+            TopSheetItem(
+                top_sheet=top_sheet,
+                sale=s,
+                status=TopSheetItem.Status.SUBMITTED,
+            )
+            for s in ordered_sales
+        ]
+    )
+
+    for s in ordered_sales:
+        s.bill_submission_status = Sale.BillSubmissionStatus.SUBMITTED
+        s.bill_submitted_date = resolved_submit_date
+        s.save(update_fields=["bill_submission_status", "bill_submitted_date", "updated_at"])
+
+    return (
+        TopSheet.objects.select_related("customer", "created_by")
+        .prefetch_related("items__sale__outlet")
+        .get(pk=top_sheet.pk)
+    )
+
+
+@transaction.atomic
+def cancel_top_sheet_item(
+    item: TopSheetItem,
+    reason: str = "",
+    user=None,
+) -> TopSheet:
+    """
+    Mark a specific TopSheetItem as RETURNED_CANCELLED when head office returns/rejects a bill,
+    freeing that Sale/Chalan to be re-submitted in a future Top Sheet.
+    """
+    locked_item = (
+        TopSheetItem.objects.select_for_update(of=("self",))
+        .select_related("top_sheet", "sale")
+        .get(pk=item.pk)
+    )
+    if locked_item.status == TopSheetItem.Status.RETURNED_CANCELLED:
+        raise ValueError("This chalan item has already been marked as returned/cancelled.")
+
+    locked_sheet = TopSheet.objects.select_for_update().get(pk=locked_item.top_sheet_id)
+    locked_sale = Sale.objects.select_for_update(of=("self",)).get(pk=locked_item.sale_id)
+
+    locked_item.status = TopSheetItem.Status.RETURNED_CANCELLED
+    locked_item.returned_reason = (reason or "").strip()
+    locked_item.returned_at = timezone.now()
+    locked_item.save(update_fields=["status", "returned_reason", "returned_at", "updated_at"])
+
+    locked_sale.bill_submission_status = Sale.BillSubmissionStatus.RETURNED
+    locked_sale.bill_submitted_date = None
+    locked_sale.save(
+        update_fields=["bill_submission_status", "bill_submitted_date", "updated_at"]
+    )
+
+    active_items = list(
+        locked_sheet.items.select_related("sale").filter(status=TopSheetItem.Status.SUBMITTED)
+    )
+    locked_sheet.total_chalan_amount = _q(
+        sum((i.sale.total_amount for i in active_items), Decimal("0.00"))
+    )
+    locked_sheet.total_grn_amount = _q(
+        sum(
+            (
+                i.sale.grn_received_amount
+                if i.sale.grn_received_amount is not None
+                else i.sale.total_amount
+                for i in active_items
+            ),
+            Decimal("0.00"),
+        )
+    )
+    if not active_items:
+        locked_sheet.status = TopSheet.Status.RETURNED
+    locked_sheet.save(
+        update_fields=["total_chalan_amount", "total_grn_amount", "status", "updated_at"]
+    )
+
+    return (
+        TopSheet.objects.select_related("customer", "created_by")
+        .prefetch_related("items__sale__outlet")
+        .get(pk=locked_sheet.pk)
     )
 
 
