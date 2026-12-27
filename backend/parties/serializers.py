@@ -57,6 +57,7 @@ class CustomerSerializer(serializers.ModelSerializer):
             "phone",
             "email",
             "address",
+            "barcode_prefix",
             "group",
             "group_name",
             "group_discount_percent",

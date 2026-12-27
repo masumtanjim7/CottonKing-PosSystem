@@ -21,6 +21,7 @@ class CustomerOutletInline(admin.TabularInline):
 class CustomerAdmin(admin.ModelAdmin):
     list_display = (
         "name",
+        "barcode_prefix",
         "phone",
         "email",
         "group",
@@ -30,7 +31,7 @@ class CustomerAdmin(admin.ModelAdmin):
         "created_at",
     )
     list_filter = ("group", "is_active")
-    search_fields = ("name", "phone", "email", "address")
+    search_fields = ("name", "barcode_prefix", "phone", "email", "address")
     autocomplete_fields = ("group",)
     readonly_fields = ("id", "created_at", "updated_at")
     inlines = [CustomerOutletInline]

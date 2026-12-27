@@ -1,7 +1,9 @@
+from decimal import Decimal
+
 from django.utils.text import slugify
 from rest_framework import serializers
 
-from .models import Category, Product, ProductVariant, UnitOfMeasure
+from .models import Category, Product, ProductVariant, UnitOfMeasure, VariantBarcode
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -51,6 +53,49 @@ class UnitOfMeasureSerializer(serializers.ModelSerializer):
         read_only_fields = ("id", "created_at", "updated_at")
 
 
+class VariantBarcodeSerializer(serializers.ModelSerializer):
+    variant_sku = serializers.CharField(source="variant.sku", read_only=True)
+    product_name = serializers.CharField(source="variant.product.name", read_only=True)
+    customer_name = serializers.CharField(source="customer.name", read_only=True, default=None)
+    customer_barcode_prefix = serializers.CharField(
+        source="customer.barcode_prefix",
+        read_only=True,
+        default=None,
+    )
+
+    class Meta:
+        model = VariantBarcode
+        fields = (
+            "id",
+            "variant",
+            "variant_sku",
+            "product_name",
+            "barcode",
+            "customer",
+            "customer_name",
+            "customer_barcode_prefix",
+            "client_item_name",
+            "is_active",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = (
+            "id",
+            "variant_sku",
+            "product_name",
+            "customer_name",
+            "customer_barcode_prefix",
+            "created_at",
+            "updated_at",
+        )
+
+    def validate_barcode(self, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("Barcode cannot be blank.")
+        return cleaned
+
+
 class ProductVariantSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     product_brand = serializers.CharField(source="product.brand", read_only=True)
@@ -62,6 +107,13 @@ class ProductVariantSerializer(serializers.ModelSerializer):
         decimal_places=2,
         read_only=True,
     )
+    retail_price = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        default=Decimal("0.00"),
+    )
+    barcodes = VariantBarcodeSerializer(many=True, read_only=True)
 
     class Meta:
         model = ProductVariant
@@ -75,14 +127,18 @@ class ProductVariantSerializer(serializers.ModelSerializer):
             "vat_rate",
             "sku",
             "barcode",
+            "base_barcode",
             "size",
             "color",
             "pack_size",
             "cost_price",
             "retail_price",
             "wholesale_price",
+            "trade_price",
+            "mrp",
             "low_stock_threshold",
             "is_active",
+            "barcodes",
             "created_at",
             "updated_at",
         )
@@ -93,6 +149,7 @@ class ProductVariantSerializer(serializers.ModelSerializer):
             "category_name",
             "uom_short_code",
             "vat_rate",
+            "barcodes",
             "created_at",
             "updated_at",
         )
@@ -100,7 +157,51 @@ class ProductVariantSerializer(serializers.ModelSerializer):
     def validate_barcode(self, value: str | None) -> str | None:
         if value == "":
             return None
-        return value
+        return value.strip() if isinstance(value, str) else value
+
+    def validate_base_barcode(self, value: str) -> str:
+        return value.strip()
+
+
+class MatchedCustomerSummarySerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+    barcode_prefix = serializers.CharField()
+
+
+class BarcodeLookupResponseSerializer(ProductVariantSerializer):
+    warehouse_stock = serializers.IntegerField(read_only=True)
+    matched_barcode = serializers.CharField(read_only=True)
+    matched_via = serializers.CharField(read_only=True)
+    matched_customer = MatchedCustomerSummarySerializer(allow_null=True, read_only=True)
+    matched_client_item_name = serializers.CharField(read_only=True)
+
+    class Meta(ProductVariantSerializer.Meta):
+        fields = ProductVariantSerializer.Meta.fields + (
+            "warehouse_stock",
+            "matched_barcode",
+            "matched_via",
+            "matched_customer",
+            "matched_client_item_name",
+        )
+
+
+class GenerateClientBarcodesRequestSerializer(serializers.Serializer):
+    customer_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        required=False,
+        allow_empty=True,
+        help_text="Optional list of customer UUIDs. Defaults to all active customers with a barcode_prefix.",
+    )
+
+
+class GenerateClientBarcodesResponseSerializer(serializers.Serializer):
+    variant_id = serializers.UUIDField()
+    base_barcode = serializers.CharField()
+    created_count = serializers.IntegerField()
+    skipped_count = serializers.IntegerField()
+    created = VariantBarcodeSerializer(many=True)
+    skipped = serializers.ListField(child=serializers.DictField())
 
 
 class ProductSerializer(serializers.ModelSerializer):

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Printer, X } from "lucide-react";
 
 import { formatBDT } from "@/lib/format";
@@ -129,16 +129,29 @@ export function generateEAN13Barcode(): string {
   return `${body}${checkDigit}`;
 }
 
+export interface BarcodeLabelOverride {
+  barcode: string;
+  customerName?: string | null;
+  clientItemName?: string;
+}
+
 interface BarcodeLabelModalProps {
   variant: ProductVariantAPI | null;
+  override?: BarcodeLabelOverride | null;
   onClose: () => void;
 }
 
+const STICKER_PRESETS = [1, 5, 10, 25, 50];
+
 export default function BarcodeLabelModal({
   variant,
+  override = null,
   onClose,
 }: BarcodeLabelModalProps) {
-  const codeValue = variant?.barcode || variant?.sku || "";
+  const [stickerCount, setStickerCount] = useState(1);
+
+  const codeValue =
+    override?.barcode?.trim() || variant?.barcode || variant?.sku || "";
 
   const encoded = useMemo(() => {
     if (!codeValue) return null;
@@ -151,8 +164,12 @@ export default function BarcodeLabelModal({
     .filter(Boolean)
     .join(" • ");
 
+  const displayMrp =
+    Number(variant.mrp) > 0 ? variant.mrp : variant.retail_price;
+
   const quietZone = 8;
   const totalWidth = encoded.bits.length + quietZone * 2;
+  const safeCount = Math.max(1, Math.min(200, stickerCount || 1));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
@@ -161,10 +178,12 @@ export default function BarcodeLabelModal({
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div>
             <h2 className="text-sm font-semibold text-white">
-              Print Barcode Label
+              Print Barcode Sticker
             </h2>
             <p className="text-[11px] text-slate-400">
-              {encoded.format} sticker preview (58mm / 80mm compatible)
+              {override?.customerName
+                ? `${override.customerName} Client Barcode • ${encoded.format}`
+                : `${encoded.format} sticker preview (58mm / 80mm compatible)`}
             </p>
           </div>
           <button
@@ -176,56 +195,124 @@ export default function BarcodeLabelModal({
           </button>
         </div>
 
-        {/* Printable Sticker Area */}
-        <div className="bg-slate-950/80 p-6 flex justify-center">
-          <div
-            id="barcode-label-print-area"
-            className="w-full max-w-[260px] rounded-md border border-slate-300 bg-white p-3.5 text-center text-black shadow-lg"
-          >
-            <p className="text-[10px] font-bold uppercase tracking-widest">
-              {variant.product_brand || "COTTONKING"}
-            </p>
-            <p className="mt-0.5 text-xs font-bold leading-tight">
-              {variant.product_name}
-            </p>
-            {variantAttrs && (
-              <p className="mt-0.5 text-[10px] font-medium">{variantAttrs}</p>
-            )}
-
-            <div className="my-2 flex justify-center">
-              <svg
-                viewBox={`0 0 ${totalWidth} 48`}
-                className="w-full max-w-[220px] h-14"
-                preserveAspectRatio="none"
-                role="img"
-                aria-label={`Barcode ${codeValue}`}
-              >
-                <rect x="0" y="0" width={totalWidth} height="48" fill="#ffffff" />
-                {encoded.bits.split("").map((bit, idx) =>
-                  bit === "1" ? (
-                    <rect
-                      key={idx}
-                      x={quietZone + idx}
-                      y={2}
-                      width={1}
-                      height={44}
-                      fill="#000000"
-                    />
-                  ) : null
-                )}
-              </svg>
-            </div>
-
-            <p className="font-mono text-[11px] font-bold tracking-[0.16em]">
-              {codeValue}
-            </p>
-            <div className="mt-1.5 flex items-center justify-between border-t border-dashed border-black pt-1 text-[10px]">
-              <span className="font-mono">{variant.sku}</span>
-              <span className="font-mono text-xs font-extrabold">
-                MRP {formatBDT(variant.retail_price)}
-              </span>
-            </div>
+        {/* Sticker Quantity Controls */}
+        <div className="border-b border-slate-800 bg-slate-900/90 px-5 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="sticker-print-qty"
+              className="text-xs font-medium text-slate-300"
+            >
+              Print Qty:
+            </label>
+            <input
+              id="sticker-print-qty"
+              type="number"
+              min={1}
+              max={200}
+              value={stickerCount}
+              onChange={(e) =>
+                setStickerCount(
+                  Math.max(1, Math.min(200, parseInt(e.target.value, 10) || 1))
+                )
+              }
+              className="w-16 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-center font-mono text-xs font-bold text-white outline-none focus:border-emerald-400"
+            />
           </div>
+          <div className="flex items-center gap-1">
+            {STICKER_PRESETS.map((qty) => (
+              <button
+                key={qty}
+                type="button"
+                onClick={() => setStickerCount(qty)}
+                className={`rounded-md border px-2 py-1 font-mono text-[11px] font-semibold transition cursor-pointer ${
+                  safeCount === qty
+                    ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
+                    : "border-slate-700 bg-slate-950 text-slate-400 hover:text-white"
+                }`}
+              >
+                {qty}x
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Printable Sticker Area */}
+        <div className="bg-slate-950/80 p-6 flex flex-col items-center">
+          <div id="barcode-label-print-area" className="w-full max-w-[260px]">
+            {Array.from({ length: safeCount }).map((_, copyIdx) => (
+              <div
+                key={copyIdx}
+                className={`barcode-sticker-card w-full rounded-md border border-slate-300 bg-white p-3.5 text-center text-black shadow-lg ${
+                  copyIdx > 0 ? "barcode-sticker-extra" : ""
+                }`}
+              >
+                <p className="text-[10px] font-bold uppercase tracking-widest">
+                  {variant.product_brand || "COTTONKING"}
+                  {override?.customerName ? ` • ${override.customerName}` : ""}
+                </p>
+                <p className="mt-0.5 text-xs font-bold leading-tight">
+                  {variant.product_name}
+                </p>
+                {override?.clientItemName && (
+                  <p className="mt-0.5 text-[9px] font-medium opacity-80">
+                    {override.clientItemName}
+                  </p>
+                )}
+                {variantAttrs && (
+                  <p className="mt-0.5 text-[10px] font-medium">
+                    {variantAttrs}
+                  </p>
+                )}
+
+                <div className="my-2 flex justify-center">
+                  <svg
+                    viewBox={`0 0 ${totalWidth} 48`}
+                    className="w-full max-w-[220px] h-14"
+                    preserveAspectRatio="none"
+                    role="img"
+                    aria-label={`Barcode ${codeValue}`}
+                  >
+                    <rect
+                      x="0"
+                      y="0"
+                      width={totalWidth}
+                      height="48"
+                      fill="#ffffff"
+                    />
+                    {encoded.bits.split("").map((bit, idx) =>
+                      bit === "1" ? (
+                        <rect
+                          key={idx}
+                          x={quietZone + idx}
+                          y={2}
+                          width={1}
+                          height={44}
+                          fill="#000000"
+                        />
+                      ) : null
+                    )}
+                  </svg>
+                </div>
+
+                <p className="font-mono text-[11px] font-bold tracking-[0.16em]">
+                  {codeValue}
+                </p>
+                <div className="mt-1.5 flex items-center justify-between border-t border-dashed border-black pt-1 text-[10px]">
+                  <span className="font-mono">{variant.sku}</span>
+                  <span className="font-mono text-xs font-extrabold">
+                    MRP {formatBDT(displayMrp)}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {safeCount > 1 && (
+            <p className="mt-3 text-[11px] text-emerald-300 font-medium">
+              Previewing 1 of {safeCount} stickers — all {safeCount} labels will
+              print sequentially.
+            </p>
+          )}
         </div>
 
         {/* Actions */}
@@ -243,7 +330,9 @@ export default function BarcodeLabelModal({
             className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 transition cursor-pointer"
           >
             <Printer className="h-4 w-4" />
-            <span>Print Label</span>
+            <span>
+              Print {safeCount > 1 ? `${safeCount} Stickers` : "Label"}
+            </span>
           </button>
         </div>
       </div>

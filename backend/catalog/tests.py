@@ -5,9 +5,11 @@ from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from core.models import StaffProfile
+from core.models import Branch, StaffProfile
+from inventory.models import BranchStock
+from parties.models import Customer
 
-from .models import Category, Product, ProductVariant, UnitOfMeasure
+from .models import Category, Product, ProductVariant, UnitOfMeasure, VariantBarcode
 
 User = get_user_model()
 
@@ -24,6 +26,12 @@ class CatalogAPITest(TestCase):
         self.cashier.staff_profile.role = StaffProfile.Role.CASHIER
         self.cashier.staff_profile.save()
 
+        self.warehouse = Branch.objects.create(
+            name="CottonKing Main Warehouse",
+            code="WH-01",
+            branch_type=Branch.BranchType.WAREHOUSE,
+        )
+
         self.cat = Category.objects.create(name="Men Underwear", slug="men-underwear")
         self.uom = UnitOfMeasure.objects.create(
             name="Piece", short_code="PCS", base_multiplier=Decimal("1.00")
@@ -39,6 +47,7 @@ class CatalogAPITest(TestCase):
             product=self.product,
             sku="CK-BOX-L-BLK",
             barcode="8941234567890",
+            base_barcode="10234",
             size="L",
             color="Black",
             pack_size="1pc",
@@ -47,6 +56,7 @@ class CatalogAPITest(TestCase):
             wholesale_price=Decimal("250.00"),
             low_stock_threshold=10,
         )
+        BranchStock.objects.create(branch=self.warehouse, variant=self.variant, quantity=75)
 
     def _auth(self, user):
         self.client.force_authenticate(user=user)
@@ -62,6 +72,66 @@ class CatalogAPITest(TestCase):
         by_sku = self.client.get("/api/v1/catalog/variants/?sku=ck-box-l-blk")
         self.assertEqual(by_sku.status_code, status.HTTP_200_OK)
         self.assertEqual(by_sku.data["count"], 1)
+
+    def test_tp_mrp_sync_and_multi_barcode_generation_and_lookup(self):
+        # Verify initial sync from retail_price -> mrp and wholesale_price -> trade_price
+        self.assertEqual(self.variant.mrp, Decimal("320.00"))
+        self.assertEqual(self.variant.trade_price, Decimal("250.00"))
+
+        # Updating mrp & trade_price syncs back to retail_price & wholesale_price
+        self.variant.mrp = Decimal("340.00")
+        self.variant.trade_price = Decimal("265.00")
+        self.variant.save()
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.retail_price, Decimal("340.00"))
+        self.assertEqual(self.variant.wholesale_price, Decimal("265.00"))
+
+        shwapno = Customer.objects.create(
+            name="Shwapno", phone="+8801700000033", barcode_prefix="33"
+        )
+        meena = Customer.objects.create(
+            name="Meena Bazar", phone="+8801700000055", barcode_prefix="55"
+        )
+
+        self._auth(self.admin)
+        gen = self.client.post(
+            f"/api/v1/catalog/variants/{self.variant.id}/generate-client-barcodes/",
+            {},
+            format="json",
+        )
+        self.assertEqual(gen.status_code, status.HTTP_200_OK)
+        self.assertEqual(gen.data["created_count"], 2)
+        self.assertEqual(gen.data["skipped_count"], 0)
+        self.assertTrue(VariantBarcode.objects.filter(barcode="3310234", customer=shwapno).exists())
+        self.assertTrue(VariantBarcode.objects.filter(barcode="5510234", customer=meena).exists())
+
+        # Re-running generation skips duplicates
+        gen2 = self.client.post(
+            f"/api/v1/catalog/variants/{self.variant.id}/generate-client-barcodes/",
+            {},
+            format="json",
+        )
+        self.assertEqual(gen2.status_code, status.HTTP_200_OK)
+        self.assertEqual(gen2.data["created_count"], 0)
+        self.assertEqual(gen2.data["skipped_count"], 2)
+
+        # Unified lookup endpoint resolves client barcode to Mother ProductVariant
+        self._auth(self.cashier)
+        lookup_resp = self.client.get("/api/v1/catalog/variants/lookup/?barcode=3310234")
+        self.assertEqual(lookup_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(lookup_resp.data["id"], str(self.variant.id))
+        self.assertEqual(lookup_resp.data["matched_via"], "CLIENT_BARCODE")
+        self.assertEqual(lookup_resp.data["matched_barcode"], "3310234")
+        self.assertEqual(lookup_resp.data["matched_customer"]["name"], "Shwapno")
+        self.assertEqual(lookup_resp.data["warehouse_stock"], 75)
+        self.assertEqual(Decimal(lookup_resp.data["trade_price"]), Decimal("265.00"))
+        self.assertEqual(Decimal(lookup_resp.data["mrp"]), Decimal("340.00"))
+
+        # Filter endpoint also matches client barcode
+        filter_resp = self.client.get("/api/v1/catalog/variants/?barcode=5510234")
+        self.assertEqual(filter_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(filter_resp.data["count"], 1)
+        self.assertEqual(filter_resp.data["results"][0]["id"], str(self.variant.id))
 
     def test_catalog_crud_permissions(self):
         self._auth(self.cashier)

@@ -35,6 +35,7 @@ import CheckoutModal, {
 import DeliveryChalanModal from "@/components/pos/DeliveryChalanModal";
 import ShiftBar from "@/components/pos/ShiftBar";
 import ThermalReceiptModal from "@/components/pos/ThermalReceiptModal";
+import api from "@/lib/api";
 import { formatBDT } from "@/lib/format";
 import {
   getPendingSalesCount,
@@ -46,6 +47,7 @@ import {
 } from "@/lib/offlineDb";
 import { useAuthStore } from "@/store/authStore";
 import type {
+  BarcodeLookupResponse,
   BusinessSetting,
   CashRegisterShift,
   ReceiptData,
@@ -56,6 +58,13 @@ interface CartItem {
   variant: LocalVariant;
   quantity: number;
   lineDiscount: number;
+  matchedClientBarcode?: string | null;
+  matchedClientName?: string | null;
+}
+
+interface ComputedPosCartLine extends CheckoutCartLine {
+  matchedClientBarcode?: string | null;
+  matchedClientName?: string | null;
 }
 
 interface HeldCart {
@@ -309,6 +318,8 @@ export default function PosTerminalPage() {
         v.product_name.toLowerCase().includes(q) ||
         v.sku.toLowerCase().includes(q) ||
         (v.barcode && v.barcode.toLowerCase().includes(q)) ||
+        (v.base_barcode && v.base_barcode.toLowerCase().includes(q)) ||
+        (v.barcodes && v.barcodes.some((bc) => bc.toLowerCase().includes(q))) ||
         v.size.toLowerCase().includes(q) ||
         v.color.toLowerCase().includes(q) ||
         v.pack_size.toLowerCase().includes(q)
@@ -351,29 +362,56 @@ export default function PosTerminalPage() {
     return map;
   }, [cart]);
 
-  // Compute unit price based on Retail/Wholesale mode
+  // Compute unit price based on Retail (MRP) / Wholesale (TP) mode
   const getEffectivePrice = useCallback(
     (variant: LocalVariant): number => {
-      if (saleType === "WHOLESALE" && variant.wholesale_price > 0) {
-        return variant.wholesale_price;
+      if (saleType === "WHOLESALE") {
+        if (variant.trade_price > 0) return variant.trade_price;
+        if (variant.wholesale_price > 0) return variant.wholesale_price;
       }
-      return variant.retail_price;
+      return variant.mrp > 0 ? variant.mrp : variant.retail_price;
     },
     [saleType]
   );
 
-  // Add variant to cart
-  const addToCart = useCallback((variant: LocalVariant) => {
-    setCart((prev) => {
-      const idx = prev.findIndex((item) => item.variant.id === variant.id);
-      if (idx >= 0) {
-        return prev.map((item, i) =>
-          i === idx ? { ...item, quantity: item.quantity + 1 } : item
-        );
-      }
-      return [...prev, { variant, quantity: 1, lineDiscount: 0 }];
-    });
-  }, []);
+  // Add variant to cart (preserving client barcode attribution if scanned via VariantBarcode)
+  const addToCart = useCallback(
+    (
+      variant: LocalVariant,
+      clientMatch?: { barcode: string; customerName?: string | null }
+    ) => {
+      setCart((prev) => {
+        const idx = prev.findIndex((item) => item.variant.id === variant.id);
+        if (idx >= 0) {
+          return prev.map((item, i) =>
+            i === idx
+              ? {
+                  ...item,
+                  quantity: item.quantity + 1,
+                  ...(clientMatch
+                    ? {
+                        matchedClientBarcode: clientMatch.barcode,
+                        matchedClientName: clientMatch.customerName ?? null,
+                      }
+                    : {}),
+                }
+              : item
+          );
+        }
+        return [
+          ...prev,
+          {
+            variant,
+            quantity: 1,
+            lineDiscount: 0,
+            matchedClientBarcode: clientMatch?.barcode ?? null,
+            matchedClientName: clientMatch?.customerName ?? null,
+          },
+        ];
+      });
+    },
+    []
+  );
 
   function updateQuantity(variantId: string, delta: number) {
     setCart((prev) =>
@@ -401,23 +439,122 @@ export default function PosTerminalPage() {
     setCart((prev) => prev.filter((item) => item.variant.id !== variantId));
   }
 
-  // Barcode scanner Enter handler (Keyboard Wedge compatible)
-  function handleBarcodeSubmit(e: FormEvent) {
+  // Barcode scanner Enter handler (Keyboard Wedge compatible, resolves Mother & Client Barcodes)
+  async function handleBarcodeSubmit(e: FormEvent) {
     e.preventDefault();
     const code = barcodeInput.trim();
     if (!code) return;
+    const codeLower = code.toLowerCase();
 
-    const matched = variants.find(
-      (v) =>
-        (v.barcode && v.barcode.toLowerCase() === code.toLowerCase()) ||
-        v.sku.toLowerCase() === code.toLowerCase()
-    );
+    let matched: LocalVariant | undefined;
+    let clientMatch:
+      | { barcode: string; customerName?: string | null }
+      | undefined;
+
+    // 1. Check local Dexie-backed client barcodes first
+    for (const v of variants) {
+      const meta = (v.barcode_meta || []).find(
+        (m) => m.barcode.toLowerCase() === codeLower
+      );
+      if (meta) {
+        matched = v;
+        clientMatch = {
+          barcode: meta.barcode,
+          customerName: meta.customer_name,
+        };
+        break;
+      }
+      if ((v.barcodes || []).some((bc) => bc.toLowerCase() === codeLower)) {
+        matched = v;
+        clientMatch = { barcode: code, customerName: null };
+        break;
+      }
+    }
+
+    // 2. Fall back to local Mother Product barcode, base_barcode, or SKU
+    if (!matched) {
+      matched = variants.find(
+        (v) =>
+          (v.barcode && v.barcode.toLowerCase() === codeLower) ||
+          (v.base_barcode && v.base_barcode.toLowerCase() === codeLower) ||
+          v.sku.toLowerCase() === codeLower
+      );
+    }
+
+    // 3. Online fallback lookup via /catalog/variants/lookup/?barcode=<code>
+    if (!matched && isOnline) {
+      try {
+        const { data } = await api.get<BarcodeLookupResponse>(
+          "/catalog/variants/lookup/",
+          {
+            params: {
+              barcode: code,
+              ...(branchId ? { branch: branchId } : {}),
+            },
+          }
+        );
+        const activeBarcodes = (data.barcodes || []).filter((b) => b.is_active);
+        const mrpVal = Number(data.mrp) || Number(data.retail_price) || 0;
+        const tpVal =
+          Number(data.trade_price) || Number(data.wholesale_price) || 0;
+        matched = {
+          id: data.id,
+          product_name: data.product_name,
+          sku: data.sku,
+          barcode: data.barcode,
+          base_barcode: data.base_barcode || "",
+          barcodes: activeBarcodes.map((b) => b.barcode),
+          barcode_meta: activeBarcodes.map((b) => ({
+            barcode: b.barcode,
+            customer_id: b.customer,
+            customer_name: b.customer_name,
+            client_item_name: b.client_item_name || "",
+          })),
+          size: data.size || "",
+          color: data.color || "",
+          pack_size: data.pack_size || "",
+          retail_price: Number(data.retail_price) || mrpVal,
+          wholesale_price: Number(data.wholesale_price) || tpVal,
+          trade_price: tpVal,
+          mrp: mrpVal,
+          vat_rate: Number(data.vat_rate) || 0,
+          category_name: data.category_name || "Uncategorized",
+          branch_stock: data.warehouse_stock ?? 0,
+          low_stock_threshold: data.low_stock_threshold ?? 10,
+          branch_id: branchId || "",
+        };
+        if (data.matched_via === "CLIENT_BARCODE") {
+          clientMatch = {
+            barcode: data.matched_barcode,
+            customerName: data.matched_customer?.name ?? null,
+          };
+        }
+      } catch {
+        // not found on server either
+      }
+    }
 
     if (matched) {
-      addToCart(matched);
+      addToCart(matched, clientMatch);
       playScanBeep(true);
       setScanFlash("ok");
-      showToast(`Scanned: ${matched.product_name} (${matched.sku})`, "success");
+      const priceTag =
+        saleType === "WHOLESALE"
+          ? `TP ${formatBDT(getEffectivePrice(matched))}`
+          : `MRP ${formatBDT(getEffectivePrice(matched))}`;
+      if (clientMatch) {
+        showToast(
+          `Client barcode ${clientMatch.barcode}${
+            clientMatch.customerName ? ` (${clientMatch.customerName})` : ""
+          } → ${matched.product_name} • ${priceTag}`,
+          "success"
+        );
+      } else {
+        showToast(
+          `Scanned: ${matched.product_name} (${matched.sku}) • ${priceTag}`,
+          "success"
+        );
+      }
     } else {
       playScanBeep(false);
       setScanFlash("miss");
@@ -430,7 +567,7 @@ export default function PosTerminalPage() {
   }
 
   // Cart totals computation
-  const computedLines: CheckoutCartLine[] = useMemo(() => {
+  const computedLines: ComputedPosCartLine[] = useMemo(() => {
     return cart.map((item) => {
       const unitPrice = getEffectivePrice(item.variant);
       const gross = round2(unitPrice * item.quantity);
@@ -445,6 +582,8 @@ export default function PosTerminalPage() {
         lineDiscount,
         vatAmount,
         lineTotal,
+        matchedClientBarcode: item.matchedClientBarcode ?? null,
+        matchedClientName: item.matchedClientName ?? null,
       };
     });
   }, [cart, getEffectivePrice]);
@@ -779,9 +918,14 @@ export default function PosTerminalPage() {
                     </div>
 
                     <div className="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between gap-2">
-                      <span className="font-mono text-base font-bold text-emerald-400">
-                        {formatBDT(displayPrice)}
-                      </span>
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="font-mono text-base font-bold text-emerald-400">
+                          {formatBDT(displayPrice)}
+                        </span>
+                        <span className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] font-semibold uppercase text-slate-400">
+                          {saleType === "WHOLESALE" ? "TP" : "MRP"}
+                        </span>
+                      </div>
                       <span
                         className={`inline-flex items-center rounded-lg border px-2 py-0.5 font-mono text-[11px] font-semibold ${stockClass}`}
                       >
@@ -954,6 +1098,16 @@ export default function PosTerminalPage() {
                         {line.variant.size ? ` • ${line.variant.size}` : ""}
                         {line.variant.color ? ` • ${line.variant.color}` : ""}
                       </p>
+                      {line.matchedClientBarcode && (
+                        <span className="mt-1 inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
+                          <Barcode className="h-2.5 w-2.5 shrink-0" />
+                          <span className="truncate">
+                            {line.matchedClientName
+                              ? `${line.matchedClientName} • ${line.matchedClientBarcode}`
+                              : `Client Barcode: ${line.matchedClientBarcode}`}
+                          </span>
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"

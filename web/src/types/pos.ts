@@ -90,6 +90,21 @@ export interface DashboardSummary {
   sales_vs_purchases_7d: DailySalesVsPurchases[];
 }
 
+export interface VariantBarcodeAPI {
+  id: string;
+  variant: string;
+  variant_sku: string;
+  product_name: string;
+  barcode: string;
+  customer: string | null;
+  customer_name: string | null;
+  customer_barcode_prefix: string | null;
+  client_item_name: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ProductVariantAPI {
   id: string;
   product: string;
@@ -100,14 +115,44 @@ export interface ProductVariantAPI {
   vat_rate: string;
   sku: string;
   barcode: string | null;
+  base_barcode: string;
   size: string;
   color: string;
   pack_size: string;
   cost_price: string;
   retail_price: string;
   wholesale_price: string;
+  trade_price: string;
+  mrp: string;
   low_stock_threshold: number;
   is_active: boolean;
+  barcodes?: VariantBarcodeAPI[];
+}
+
+export interface BarcodeLookupResponse extends ProductVariantAPI {
+  warehouse_stock: number;
+  matched_barcode: string;
+  matched_via: "CLIENT_BARCODE" | "MOTHER_BARCODE";
+  matched_customer: {
+    id: string;
+    name: string;
+    barcode_prefix: string;
+  } | null;
+  matched_client_item_name: string;
+}
+
+export interface GenerateClientBarcodesResponse {
+  variant_id: string;
+  base_barcode: string;
+  created_count: number;
+  skipped_count: number;
+  created: VariantBarcodeAPI[];
+  skipped: Array<{
+    customer_id: string;
+    customer_name: string;
+    barcode: string;
+    reason: string;
+  }>;
 }
 
 export interface BranchStockAPI {
@@ -250,6 +295,7 @@ export interface CustomerAPI {
   phone: string;
   email: string;
   address: string;
+  barcode_prefix: string;
   group: string | null;
   group_name: string | null;
   group_discount_percent: string | null;

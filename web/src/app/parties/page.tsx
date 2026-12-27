@@ -71,6 +71,7 @@ export default function PartiesPage() {
   const [custPhone, setCustPhone] = useState("");
   const [custEmail, setCustEmail] = useState("");
   const [custAddress, setCustAddress] = useState("");
+  const [custBarcodePrefix, setCustBarcodePrefix] = useState("");
   const [custGroup, setCustGroup] = useState("");
   const [custPoints, setCustPoints] = useState("0");
   const [custActive, setCustActive] = useState(true);
@@ -213,6 +214,7 @@ export default function PartiesPage() {
       (c) =>
         c.name.toLowerCase().includes(q) ||
         c.phone.toLowerCase().includes(q) ||
+        (c.barcode_prefix && c.barcode_prefix.toLowerCase().includes(q)) ||
         (c.email && c.email.toLowerCase().includes(q)) ||
         (c.group_name && c.group_name.toLowerCase().includes(q))
     );
@@ -237,6 +239,7 @@ export default function PartiesPage() {
     setCustPhone("");
     setCustEmail("");
     setCustAddress("");
+    setCustBarcodePrefix("");
     setCustGroup(customerGroups[0]?.id || "");
     setCustPoints("0");
     setCustActive(true);
@@ -250,6 +253,7 @@ export default function PartiesPage() {
     setCustPhone(c.phone);
     setCustEmail(c.email || "");
     setCustAddress(c.address || "");
+    setCustBarcodePrefix(c.barcode_prefix || "");
     setCustGroup(c.group || "");
     setCustPoints(String(c.loyalty_points));
     setCustActive(c.is_active);
@@ -270,6 +274,7 @@ export default function PartiesPage() {
       phone: custPhone.trim(),
       email: custEmail.trim(),
       address: custAddress.trim(),
+      barcode_prefix: custBarcodePrefix.trim(),
       group: custGroup || null,
       loyalty_points: Math.max(0, parseInt(custPoints, 10) || 0),
       is_active: custActive,
@@ -747,7 +752,19 @@ export default function PartiesPage() {
                           className="hover:bg-slate-800/40 transition"
                         >
                           <td className="py-3.5 px-4">
-                            <p className="font-semibold text-white">{c.name}</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-semibold text-white">
+                                {c.name}
+                              </p>
+                              {c.barcode_prefix && (
+                                <span
+                                  title="Client Barcode Prefix"
+                                  className="rounded-md border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300"
+                                >
+                                  Prefix: {c.barcode_prefix}
+                                </span>
+                              )}
+                            </div>
                             {c.email && (
                               <p className="text-[11px] text-slate-400">
                                 {c.email}
@@ -1381,7 +1398,7 @@ export default function PartiesPage() {
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
                     Customer Group
@@ -1398,6 +1415,19 @@ export default function PartiesPage() {
                       </option>
                     ))}
                   </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Barcode Prefix
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={10}
+                    value={custBarcodePrefix}
+                    onChange={(e) => setCustBarcodePrefix(e.target.value)}
+                    placeholder="e.g. 33, 55, 77"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-emerald-300 placeholder:text-slate-600 outline-none focus:border-emerald-400"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">

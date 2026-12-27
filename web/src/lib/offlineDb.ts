@@ -12,16 +12,28 @@ import type {
   SaleCreatePayload,
 } from "@/types/pos";
 
+export interface LocalVariantBarcodeMeta {
+  barcode: string;
+  customer_id: string | null;
+  customer_name: string | null;
+  client_item_name: string;
+}
+
 export interface LocalVariant {
   id: string;
   product_name: string;
   sku: string;
   barcode: string | null;
+  base_barcode: string;
+  barcodes: string[];
+  barcode_meta: LocalVariantBarcodeMeta[];
   size: string;
   color: string;
   pack_size: string;
   retail_price: number;
   wholesale_price: number;
+  trade_price: number;
+  mrp: number;
   vat_rate: number;
   category_name: string;
   branch_stock: number;
@@ -33,6 +45,7 @@ export interface LocalCustomer {
   id: string;
   name: string;
   phone: string;
+  barcode_prefix: string;
   group_name: string | null;
   default_discount_percent: number;
   credit_balance: number;
@@ -58,6 +71,11 @@ class CottonKingOfflineDB extends Dexie {
     super("CottonKingPOSOfflineDB");
     this.version(1).stores({
       variants: "id, sku, barcode, category_name, branch_id",
+      customers: "id, phone, name",
+      pendingSales: "client_sale_uuid, sync_status, created_at",
+    });
+    this.version(2).stores({
+      variants: "id, sku, barcode, base_barcode, *barcodes, category_name, branch_id",
       customers: "id, phone, name",
       pendingSales: "client_sale_uuid, sync_status, created_at",
     });
@@ -153,27 +171,43 @@ export async function syncCatalogToLocal(
       stockByVariant.set(row.variant, row.quantity);
     }
 
-    const localVariants: LocalVariant[] = variantsApi.map((v) => ({
-      id: v.id,
-      product_name: v.product_name,
-      sku: v.sku,
-      barcode: v.barcode,
-      size: v.size || "",
-      color: v.color || "",
-      pack_size: v.pack_size || "",
-      retail_price: Number(v.retail_price) || 0,
-      wholesale_price: Number(v.wholesale_price) || 0,
-      vat_rate: Number(v.vat_rate) || 0,
-      category_name: v.category_name || "Uncategorized",
-      branch_stock: stockByVariant.get(v.id) ?? 0,
-      low_stock_threshold: v.low_stock_threshold ?? 10,
-      branch_id: branchId,
-    }));
+    const localVariants: LocalVariant[] = variantsApi.map((v) => {
+      const activeBarcodes = (v.barcodes || []).filter((b) => b.is_active);
+      const mrpVal = Number(v.mrp) || Number(v.retail_price) || 0;
+      const tpVal = Number(v.trade_price) || Number(v.wholesale_price) || 0;
+      return {
+        id: v.id,
+        product_name: v.product_name,
+        sku: v.sku,
+        barcode: v.barcode,
+        base_barcode: v.base_barcode || "",
+        barcodes: activeBarcodes.map((b) => b.barcode),
+        barcode_meta: activeBarcodes.map((b) => ({
+          barcode: b.barcode,
+          customer_id: b.customer,
+          customer_name: b.customer_name,
+          client_item_name: b.client_item_name || "",
+        })),
+        size: v.size || "",
+        color: v.color || "",
+        pack_size: v.pack_size || "",
+        retail_price: Number(v.retail_price) || mrpVal,
+        wholesale_price: Number(v.wholesale_price) || tpVal,
+        trade_price: tpVal,
+        mrp: mrpVal,
+        vat_rate: Number(v.vat_rate) || 0,
+        category_name: v.category_name || "Uncategorized",
+        branch_stock: stockByVariant.get(v.id) ?? 0,
+        low_stock_threshold: v.low_stock_threshold ?? 10,
+        branch_id: branchId,
+      };
+    });
 
     const localCustomers: LocalCustomer[] = customersApi.map((c) => ({
       id: c.id,
       name: c.name,
       phone: c.phone,
+      barcode_prefix: c.barcode_prefix || "",
       group_name: c.group_name,
       default_discount_percent: Number(c.group_discount_percent) || 0,
       credit_balance: Number(c.credit_balance) || 0,

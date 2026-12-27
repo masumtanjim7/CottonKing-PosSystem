@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 
 from accounting.services import ensure_default_accounts
-from catalog.models import Category, Product, ProductVariant, UnitOfMeasure
+from catalog.models import Category, Product, ProductVariant, UnitOfMeasure, VariantBarcode
 from core.models import Branch, BusinessSetting
 from inventory.models import BranchStock, StockMovement
 from inventory.services import adjust_stock
@@ -80,9 +80,9 @@ class Command(BaseCommand):
                 "vat_rate": Decimal("5.00"),
                 "description": "Breathable combed cotton everyday ankle socks with reinforced heel and toe.",
                 "variants": [
-                    ("CK-SCK-ANK-BLK-1P", "8941001000014", "Free Size", "Black", "1-Pair", "65.00", "130.00", "95.00", 25, 300),
-                    ("CK-SCK-ANK-WHT-3P", "8941001000021", "Free Size", "White", "3-Pack", "180.00", "350.00", "260.00", 20, 220),
-                    ("CK-SCK-ANK-AST-12P", "8941001000038", "Free Size", "Assorted", "12-Pack", "680.00", "1250.00", "950.00", 15, 140),
+                    ("CK-SCK-ANK-BLK-1P", "8941001000014", "10001", "Free Size", "Black", "1-Pair", "65.00", "130.00", "95.00", 25, 300),
+                    ("CK-SCK-ANK-WHT-3P", "8941001000021", "10002", "Free Size", "White", "3-Pack", "180.00", "350.00", "260.00", 20, 220),
+                    ("CK-SCK-ANK-AST-12P", "8941001000038", "10003", "Free Size", "Assorted", "12-Pack", "680.00", "1250.00", "950.00", 15, 140),
                 ],
             },
             {
@@ -92,9 +92,9 @@ class Command(BaseCommand):
                 "vat_rate": Decimal("5.00"),
                 "description": "Anti-odor mercerized cotton formal crew socks for office wear.",
                 "variants": [
-                    ("CK-SCK-FRM-NVY-1P", "8941001000045", "Free Size", "Navy", "1-Pair", "80.00", "160.00", "115.00", 20, 260),
-                    ("CK-SCK-FRM-CHR-3P", "8941001000052", "Free Size", "Charcoal", "3-Pack", "225.00", "440.00", "320.00", 15, 180),
-                    ("CK-SCK-FRM-BLK-6P", "8941001000069", "Free Size", "Black", "6-Pack Box", "430.00", "820.00", "610.00", 12, 110),
+                    ("CK-SCK-FRM-NVY-1P", "8941001000045", "10004", "Free Size", "Navy", "1-Pair", "80.00", "160.00", "115.00", 20, 260),
+                    ("CK-SCK-FRM-CHR-3P", "8941001000052", "10005", "Free Size", "Charcoal", "3-Pack", "225.00", "440.00", "320.00", 15, 180),
+                    ("CK-SCK-FRM-BLK-6P", "8941001000069", "10006", "Free Size", "Black", "6-Pack Box", "430.00", "820.00", "610.00", 12, 110),
                 ],
             },
             {
@@ -104,9 +104,9 @@ class Command(BaseCommand):
                 "vat_rate": Decimal("5.00"),
                 "description": "95% combed cotton 5% elastane comfort waistband boxer briefs.",
                 "variants": [
-                    ("CK-UND-BOX-M-BLK", "8941001000076", "M", "Black", "1pc", "165.00", "320.00", "235.00", 20, 240),
-                    ("CK-UND-BOX-L-NVY", "8941001000083", "L", "Navy", "1pc", "165.00", "320.00", "235.00", 20, 250),
-                    ("CK-UND-BOX-XL-GRY-3P", "8941001000090", "XL", "Grey Melange", "3-Pack", "460.00", "890.00", "660.00", 12, 150),
+                    ("CK-UND-BOX-M-BLK", "8941001000076", "10007", "M", "Black", "1pc", "165.00", "320.00", "235.00", 20, 240),
+                    ("CK-UND-BOX-L-NVY", "8941001000083", "10008", "L", "Navy", "1pc", "165.00", "320.00", "235.00", 20, 250),
+                    ("CK-UND-BOX-XL-GRY-3P", "8941001000090", "10009", "XL", "Grey Melange", "3-Pack", "460.00", "890.00", "660.00", 12, 150),
                 ],
             },
             {
@@ -116,9 +116,9 @@ class Command(BaseCommand):
                 "vat_rate": Decimal("5.00"),
                 "description": "Soft ribbed cotton trunks designed for humid tropical weather.",
                 "variants": [
-                    ("CK-UND-TRK-S-ASH", "8941001000106", "S", "Ash", "1pc", "140.00", "270.00", "200.00", 15, 190),
-                    ("CK-UND-TRK-M-MRN", "8941001000113", "M", "Maroon", "1pc", "140.00", "270.00", "200.00", 15, 210),
-                    ("CK-UND-TRK-L-AST-3P", "8941001000120", "L", "Assorted", "3-Pack", "395.00", "760.00", "570.00", 10, 130),
+                    ("CK-UND-TRK-S-ASH", "8941001000106", "10010", "S", "Ash", "1pc", "140.00", "270.00", "200.00", 15, 190),
+                    ("CK-UND-TRK-M-MRN", "8941001000113", "10011", "M", "Maroon", "1pc", "140.00", "270.00", "200.00", 15, 210),
+                    ("CK-UND-TRK-L-AST-3P", "8941001000120", "10012", "L", "Assorted", "3-Pack", "395.00", "760.00", "570.00", 10, 130),
                 ],
             },
             {
@@ -128,14 +128,14 @@ class Command(BaseCommand):
                 "vat_rate": Decimal("5.00"),
                 "description": "Ultra-soft 100% pure cotton sleeveless vest with durable rib knit.",
                 "variants": [
-                    ("CK-VST-SLV-M-WHT", "8941001000137", "M", "White", "1pc", "115.00", "220.00", "165.00", 25, 320),
-                    ("CK-VST-SLV-L-WHT", "8941001000144", "L", "White", "1pc", "120.00", "230.00", "170.00", 25, 280),
-                    ("CK-VST-SLV-XL-BLK-3P", "8941001000151", "XL", "Black", "3-Pack", "335.00", "650.00", "485.00", 12, 140),
+                    ("CK-VST-SLV-M-WHT", "8941001000137", "10013", "M", "White", "1pc", "115.00", "220.00", "165.00", 25, 320),
+                    ("CK-VST-SLV-L-WHT", "8941001000144", "10014", "L", "White", "1pc", "120.00", "230.00", "170.00", 25, 280),
+                    ("CK-VST-SLV-XL-BLK-3P", "8941001000151", "10015", "XL", "Black", "3-Pack", "335.00", "650.00", "485.00", 12, 140),
                 ],
             },
         ]
 
-        variants_count = 0
+        seeded_variants: list[ProductVariant] = []
         stocks_seeded = 0
         for p_spec in product_specs:
             product, _ = Product.objects.get_or_create(
@@ -152,31 +152,49 @@ class Command(BaseCommand):
             for (
                 sku,
                 barcode,
+                base_barcode,
                 size,
                 color,
                 pack_size,
                 cost_price,
-                retail_price,
-                wholesale_price,
+                mrp_price,
+                trade_price,
                 low_thresh,
                 wh_qty,
             ) in p_spec["variants"]:
-                variant, _ = ProductVariant.objects.get_or_create(
+                variant, created = ProductVariant.objects.get_or_create(
                     sku=sku,
                     defaults={
                         "product": product,
                         "barcode": barcode,
+                        "base_barcode": base_barcode,
                         "size": size,
                         "color": color,
                         "pack_size": pack_size,
                         "cost_price": Decimal(cost_price),
-                        "retail_price": Decimal(retail_price),
-                        "wholesale_price": Decimal(wholesale_price),
+                        "retail_price": Decimal(mrp_price),
+                        "mrp": Decimal(mrp_price),
+                        "wholesale_price": Decimal(trade_price),
+                        "trade_price": Decimal(trade_price),
                         "low_stock_threshold": low_thresh,
                         "is_active": True,
                     },
                 )
-                variants_count += 1
+                if not created:
+                    changed = False
+                    if not variant.base_barcode:
+                        variant.base_barcode = base_barcode
+                        changed = True
+                    if variant.mrp == Decimal("0.00"):
+                        variant.mrp = Decimal(mrp_price)
+                        changed = True
+                    if variant.trade_price == Decimal("0.00"):
+                        variant.trade_price = Decimal(trade_price)
+                        changed = True
+                    if changed:
+                        variant.save()
+
+                seeded_variants.append(variant)
 
                 if not BranchStock.objects.filter(branch=warehouse, variant=variant).exists():
                     adjust_stock(
@@ -190,7 +208,9 @@ class Command(BaseCommand):
                     )
                     stocks_seeded += 1
 
-        # 7. Customer Groups, Walk-in & B2B Wholesale Clients with Dhaka Outlets
+        variants_count = len(seeded_variants)
+
+        # 7. Customer Groups, Walk-in & B2B Wholesale Clients with Dhaka Outlets & Barcode Prefixes
         walkin_group, _ = CustomerGroup.objects.get_or_create(
             name="Walk-in",
             defaults={"default_discount_percent": Decimal("0.00"), "is_active": True},
@@ -217,6 +237,7 @@ class Command(BaseCommand):
                 "phone": "+8801711100001",
                 "email": "procurement@shwapno.com",
                 "address": "Novo Tower, 270 Tejgaon I/A, Dhaka 1208",
+                "barcode_prefix": "33",
                 "outlets": [
                     ("Shwapno Mirpur 10", "SHW-MRP10", "Kamrul Hasan", "+8801711100101", "Plot 12, Begum Rokeya Sarani, Mirpur-10, Dhaka"),
                     ("Shwapno Uttara", "SHW-UTR07", "Mahmudul Karim", "+8801711100102", "House 18, Road 7, Sector 7, Uttara, Dhaka"),
@@ -228,6 +249,7 @@ class Command(BaseCommand):
                 "phone": "+8801711100002",
                 "email": "supplychain@meenabazar.com.bd",
                 "address": "House 44, Road 16 (Old 27), Dhanmondi, Dhaka",
+                "barcode_prefix": "55",
                 "outlets": [
                     ("Meena Bazar Dhanmondi", "MNB-DMD01", "Tariqul Islam", "+8801711100201", "House 44, Satmasjid Road, Dhanmondi, Dhaka"),
                     ("Meena Bazar Banani", "MNB-BNN01", "Farhana Akter", "+8801711100202", "House 62, Road 11, Block F, Banani, Dhaka"),
@@ -239,6 +261,7 @@ class Command(BaseCommand):
                 "phone": "+8801711100003",
                 "email": "merchandising@arogga.com",
                 "address": "Tejgaon Industrial Area, Dhaka 1208",
+                "barcode_prefix": "77",
                 "outlets": [
                     ("Arogga Central Hub", "ARG-HUB01", "Shafiqul Alam", "+8801711100301", "Warehouse 5, Nabisco Link Road, Tejgaon, Dhaka"),
                     ("Arogga Mohakhali Depot", "ARG-MHK02", "Rashedul Haque", "+8801711100302", "House 29, Mohakhali DOHS Link, Dhaka"),
@@ -247,19 +270,26 @@ class Command(BaseCommand):
         ]
 
         outlets_seeded = 0
+        prefixed_customers: list[Customer] = []
         for client_spec in b2b_clients:
-            customer, _ = Customer.objects.get_or_create(
+            customer, created = Customer.objects.get_or_create(
                 phone=client_spec["phone"],
                 defaults={
                     "name": client_spec["name"],
                     "email": client_spec["email"],
                     "address": client_spec["address"],
+                    "barcode_prefix": client_spec["barcode_prefix"],
                     "group": wholesale_group,
                     "is_active": True,
                 },
             )
+            if not created and not customer.barcode_prefix:
+                customer.barcode_prefix = client_spec["barcode_prefix"]
+                customer.save(update_fields=["barcode_prefix", "updated_at"])
+            prefixed_customers.append(customer)
+
             for outlet_name, code, contact, phone, addr in client_spec["outlets"]:
-                _, created = CustomerOutlet.objects.get_or_create(
+                _, outlet_created = CustomerOutlet.objects.get_or_create(
                     customer=customer,
                     name=outlet_name,
                     defaults={
@@ -270,8 +300,31 @@ class Command(BaseCommand):
                         "is_active": True,
                     },
                 )
-                if created:
+                if outlet_created:
                     outlets_seeded += 1
+
+        # 7b. Sample VariantBarcode mappings ({prefix}{base_barcode}) pointing to each Mother Variant
+        barcodes_seeded = 0
+        for variant in seeded_variants:
+            if not variant.base_barcode:
+                continue
+            for customer in prefixed_customers:
+                if not customer.barcode_prefix:
+                    continue
+                client_code = f"{customer.barcode_prefix}{variant.base_barcode}"
+                attrs = " ".join(v for v in (variant.size, variant.color, variant.pack_size) if v)
+                client_item_name = f"{customer.name} — {variant.product.name.replace('CottonKing ', '')} ({attrs})".strip()
+                _, vb_created = VariantBarcode.objects.get_or_create(
+                    barcode=client_code,
+                    defaults={
+                        "variant": variant,
+                        "customer": customer,
+                        "client_item_name": client_item_name[:255],
+                        "is_active": True,
+                    },
+                )
+                if vb_created:
+                    barcodes_seeded += 1
 
         # 8. Vendor Group & Sample Vendor
         vendor_group, _ = VendorGroup.objects.get_or_create(
@@ -294,7 +347,7 @@ class Command(BaseCommand):
                 f"CottonKing B2B POS demo data seeded: 1 warehouse ({warehouse.code}), "
                 f"{len(accounts)} accounts, {len(uoms)} UOMs, {len(categories)} categories, "
                 f"{len(product_specs)} products, {variants_count} variants "
-                f"({stocks_seeded} new warehouse stock records), 3 B2B clients "
-                f"({outlets_seeded} new Dhaka outlets)."
+                f"({stocks_seeded} new warehouse stock records, {barcodes_seeded} new client barcodes), "
+                f"3 B2B clients ({outlets_seeded} new Dhaka outlets)."
             )
         )

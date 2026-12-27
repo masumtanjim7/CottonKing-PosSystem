@@ -16,6 +16,7 @@ import {
   Ruler,
   Search,
   Sparkles,
+  Tags,
   Trash2,
   Wand2,
   X,
@@ -23,13 +24,16 @@ import {
 
 import AppShell from "@/components/layout/AppShell";
 import BarcodeLabelModal, {
+  type BarcodeLabelOverride,
   generateEAN13Barcode,
 } from "@/components/products/BarcodeLabelModal";
+import ClientBarcodesModal from "@/components/products/ClientBarcodesModal";
 import api, { extractApiError, fetchAllPages } from "@/lib/api";
 import { formatBDT } from "@/lib/format";
 import { useAuthStore } from "@/store/authStore";
 import type {
   CategoryAPI,
+  CustomerAPI,
   ProductAPI,
   ProductVariantAPI,
   UnitOfMeasureAPI,
@@ -81,16 +85,22 @@ export default function ProductsPage() {
   const [products, setProducts] = useState<ProductAPI[]>([]);
   const [categories, setCategories] = useState<CategoryAPI[]>([]);
   const [uoms, setUoms] = useState<UnitOfMeasureAPI[]>([]);
+  const [customers, setCustomers] = useState<CustomerAPI[]>([]);
 
   // Filters & expansion state
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
-  // Barcode print modal
+  // Client Barcodes modal & Barcode print modal
+  const [clientBarcodesVariantId, setClientBarcodesVariantId] = useState<
+    string | null
+  >(null);
   const [labelVariant, setLabelVariant] = useState<ProductVariantAPI | null>(
     null
   );
+  const [labelOverride, setLabelOverride] =
+    useState<BarcodeLabelOverride | null>(null);
 
   // Toast
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -125,12 +135,13 @@ export default function ProductsPage() {
   const [varProductId, setVarProductId] = useState("");
   const [varSku, setVarSku] = useState("");
   const [varBarcode, setVarBarcode] = useState("");
+  const [varBaseBarcode, setVarBaseBarcode] = useState("");
   const [varSize, setVarSize] = useState("");
   const [varColor, setVarColor] = useState("");
   const [varPackSize, setVarPackSize] = useState("");
   const [varCostPrice, setVarCostPrice] = useState("");
-  const [varRetailPrice, setVarRetailPrice] = useState("");
-  const [varWholesalePrice, setVarWholesalePrice] = useState("0.00");
+  const [varTradePrice, setVarTradePrice] = useState("0.00");
+  const [varMrp, setVarMrp] = useState("");
   const [varThreshold, setVarThreshold] = useState("10");
   const [varActive, setVarActive] = useState(true);
   const [varSaving, setVarSaving] = useState(false);
@@ -161,14 +172,16 @@ export default function ProductsPage() {
     async (isManual = false) => {
       if (isManual) setRefreshing(true);
       try {
-        const [prods, cats, units] = await Promise.all([
+        const [prods, cats, units, custs] = await Promise.all([
           fetchAllPages<ProductAPI>("/catalog/products/"),
           fetchAllPages<CategoryAPI>("/catalog/categories/"),
           fetchAllPages<UnitOfMeasureAPI>("/catalog/uoms/"),
+          fetchAllPages<CustomerAPI>("/parties/customers/", { is_active: true }),
         ]);
         setProducts(prods);
         setCategories(cats);
         setUoms(units);
+        setCustomers(custs);
       } catch (err) {
         showToast(extractApiError(err, "Failed to load catalog data."), "error");
       } finally {
@@ -187,12 +200,14 @@ export default function ProductsPage() {
       fetchAllPages<ProductAPI>("/catalog/products/"),
       fetchAllPages<CategoryAPI>("/catalog/categories/"),
       fetchAllPages<UnitOfMeasureAPI>("/catalog/uoms/"),
+      fetchAllPages<CustomerAPI>("/parties/customers/", { is_active: true }),
     ])
-      .then(([prods, cats, units]) => {
+      .then(([prods, cats, units, custs]) => {
         if (!active) return;
         setProducts(prods);
         setCategories(cats);
         setUoms(units);
+        setCustomers(custs);
         if (prods.length > 0) {
           setExpandedIds((prev) =>
             Object.keys(prev).length === 0 ? { [prods[0].id]: true } : prev
@@ -232,11 +247,23 @@ export default function ProductsPage() {
         (v) =>
           v.sku.toLowerCase().includes(q) ||
           (v.barcode && v.barcode.toLowerCase().includes(q)) ||
+          (v.base_barcode && v.base_barcode.toLowerCase().includes(q)) ||
+          (v.barcodes &&
+            v.barcodes.some((bc) => bc.barcode.toLowerCase().includes(q))) ||
           v.size.toLowerCase().includes(q) ||
           v.color.toLowerCase().includes(q)
       );
     });
   }, [products, categoryFilter, searchQuery]);
+
+  const activeClientBarcodesVariant = useMemo(() => {
+    if (!clientBarcodesVariantId) return null;
+    for (const p of products) {
+      const found = p.variants.find((v) => v.id === clientBarcodesVariantId);
+      if (found) return found;
+    }
+    return null;
+  }, [products, clientBarcodesVariantId]);
 
   function toggleExpand(productId: string) {
     setExpandedIds((prev) => ({ ...prev, [productId]: !prev[productId] }));
@@ -316,12 +343,13 @@ export default function ProductsPage() {
     setVarProductId(targetProduct?.id ?? "");
     setVarSku("");
     setVarBarcode("");
+    setVarBaseBarcode("");
     setVarSize("");
     setVarColor("");
     setVarPackSize("");
     setVarCostPrice("");
-    setVarRetailPrice("");
-    setVarWholesalePrice("0.00");
+    setVarTradePrice("0.00");
+    setVarMrp("");
     setVarThreshold("10");
     setVarActive(true);
     setVarError(null);
@@ -333,12 +361,19 @@ export default function ProductsPage() {
     setVarProductId(variant.product);
     setVarSku(variant.sku);
     setVarBarcode(variant.barcode || "");
+    setVarBaseBarcode(variant.base_barcode || "");
     setVarSize(variant.size || "");
     setVarColor(variant.color || "");
     setVarPackSize(variant.pack_size || "");
     setVarCostPrice(variant.cost_price);
-    setVarRetailPrice(variant.retail_price);
-    setVarWholesalePrice(variant.wholesale_price);
+    setVarTradePrice(
+      Number(variant.trade_price) > 0
+        ? variant.trade_price
+        : variant.wholesale_price
+    );
+    setVarMrp(
+      Number(variant.mrp) > 0 ? variant.mrp : variant.retail_price
+    );
     setVarThreshold(String(variant.low_stock_threshold));
     setVarActive(variant.is_active);
     setVarError(null);
@@ -364,24 +399,28 @@ export default function ProductsPage() {
       return;
     }
     const cost = Number(varCostPrice);
-    const retail = Number(varRetailPrice);
-    const wholesale = Number(varWholesalePrice || 0);
-    if (!Number.isFinite(cost) || cost < 0 || !Number.isFinite(retail) || retail < 0) {
-      setVarError("Enter valid non-negative cost and retail prices.");
+    const mrpVal = Number(varMrp);
+    const tpVal = Number(varTradePrice || 0);
+    if (!Number.isFinite(cost) || cost < 0 || !Number.isFinite(mrpVal) || mrpVal < 0) {
+      setVarError("Enter valid non-negative cost and MRP prices.");
       return;
     }
 
+    const safeTp = Number.isFinite(tpVal) && tpVal >= 0 ? tpVal : 0;
     setVarSaving(true);
     const payload = {
       product: varProductId,
       sku: varSku.trim().toUpperCase(),
       barcode: varBarcode.trim() || null,
+      base_barcode: varBaseBarcode.trim(),
       size: varSize.trim(),
       color: varColor.trim(),
       pack_size: varPackSize.trim(),
       cost_price: cost.toFixed(2),
-      retail_price: retail.toFixed(2),
-      wholesale_price: (Number.isFinite(wholesale) ? wholesale : 0).toFixed(2),
+      trade_price: safeTp.toFixed(2),
+      wholesale_price: safeTp.toFixed(2),
+      mrp: mrpVal.toFixed(2),
+      retail_price: mrpVal.toFixed(2),
       low_stock_threshold: Math.max(0, Number(varThreshold) || 0),
       is_active: varActive,
     };
@@ -840,86 +879,126 @@ export default function ProductsPage() {
                                         <thead>
                                           <tr className="bg-slate-900/90 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                                             <th className="py-2.5 px-3">SKU</th>
-                                            <th className="py-2.5 px-3">Barcode</th>
+                                            <th className="py-2.5 px-3">Base Code / Barcode</th>
                                             <th className="py-2.5 px-3">Size / Color / Pack</th>
                                             <th className="py-2.5 px-3 text-right">Cost</th>
-                                            <th className="py-2.5 px-3 text-right">Retail</th>
-                                            <th className="py-2.5 px-3 text-right">Wholesale</th>
+                                            <th className="py-2.5 px-3 text-right">TP (&#2547;)</th>
+                                            <th className="py-2.5 px-3 text-right">MRP (&#2547;)</th>
                                             <th className="py-2.5 px-3 text-center">Low Alert</th>
                                             <th className="py-2.5 px-3 text-right">Actions</th>
                                           </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-800/70">
-                                          {product.variants.map((variant) => (
-                                            <tr
-                                              key={variant.id}
-                                              className="hover:bg-slate-900/60 transition"
-                                            >
-                                              <td className="py-2.5 px-3 font-mono font-semibold text-emerald-300">
-                                                {variant.sku}
-                                              </td>
-                                              <td className="py-2.5 px-3 font-mono text-slate-300">
-                                                {variant.barcode || (
-                                                  <span className="text-slate-600">—</span>
-                                                )}
-                                              </td>
-                                              <td className="py-2.5 px-3">
-                                                <div className="flex flex-wrap gap-1">
-                                                  {variant.size && (
-                                                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200">
-                                                      {variant.size}
+                                          {product.variants.map((variant) => {
+                                            const tpVal =
+                                              Number(variant.trade_price) > 0
+                                                ? variant.trade_price
+                                                : variant.wholesale_price;
+                                            const mrpVal =
+                                              Number(variant.mrp) > 0
+                                                ? variant.mrp
+                                                : variant.retail_price;
+                                            const clientBarcodeCount =
+                                              variant.barcodes?.length ?? 0;
+                                            return (
+                                              <tr
+                                                key={variant.id}
+                                                className="hover:bg-slate-900/60 transition"
+                                              >
+                                                <td className="py-2.5 px-3 font-mono font-semibold text-emerald-300">
+                                                  {variant.sku}
+                                                </td>
+                                                <td className="py-2.5 px-3 font-mono text-slate-300">
+                                                  <div className="flex flex-col gap-0.5">
+                                                    {variant.base_barcode ? (
+                                                      <span className="text-[11px] font-bold text-emerald-300">
+                                                        Base: {variant.base_barcode}
+                                                      </span>
+                                                    ) : (
+                                                      <span className="text-[10px] text-slate-500">
+                                                        No Base Code
+                                                      </span>
+                                                    )}
+                                                    <span className="text-[10px] text-slate-400">
+                                                      {variant.barcode || "—"}
                                                     </span>
-                                                  )}
-                                                  {variant.color && (
-                                                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                                                      {variant.color}
-                                                    </span>
-                                                  )}
-                                                  {variant.pack_size && (
-                                                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
-                                                      {variant.pack_size}
-                                                    </span>
-                                                  )}
-                                                </div>
-                                              </td>
-                                              <td className="py-2.5 px-3 text-right font-mono text-slate-400">
-                                                {formatBDT(variant.cost_price)}
-                                              </td>
-                                              <td className="py-2.5 px-3 text-right font-mono font-semibold text-white">
-                                                {formatBDT(variant.retail_price)}
-                                              </td>
-                                              <td className="py-2.5 px-3 text-right font-mono text-sky-300">
-                                                {formatBDT(variant.wholesale_price)}
-                                              </td>
-                                              <td className="py-2.5 px-3 text-center font-mono text-slate-300">
-                                                {variant.low_stock_threshold}
-                                              </td>
-                                              <td className="py-2.5 px-3 text-right">
-                                                <div className="inline-flex items-center gap-1">
-                                                  <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                      setLabelVariant(variant)
-                                                    }
-                                                    title="Print Barcode Label"
-                                                    className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-500/40 transition cursor-pointer"
-                                                  >
-                                                    <Barcode className="h-3.5 w-3.5" />
-                                                  </button>
-                                                  <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                      openEditVariantModal(variant)
-                                                    }
-                                                    title="Edit Variant"
-                                                    className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white transition cursor-pointer"
-                                                  >
-                                                    <Edit3 className="h-3.5 w-3.5" />
-                                                  </button>
-                                                </div>
-                                              </td>
-                                            </tr>
-                                          ))}
+                                                  </div>
+                                                </td>
+                                                <td className="py-2.5 px-3">
+                                                  <div className="flex flex-wrap gap-1">
+                                                    {variant.size && (
+                                                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200">
+                                                        {variant.size}
+                                                      </span>
+                                                    )}
+                                                    {variant.color && (
+                                                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                                        {variant.color}
+                                                      </span>
+                                                    )}
+                                                    {variant.pack_size && (
+                                                      <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                                                        {variant.pack_size}
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                </td>
+                                                <td className="py-2.5 px-3 text-right font-mono text-slate-400">
+                                                  {formatBDT(variant.cost_price)}
+                                                </td>
+                                                <td className="py-2.5 px-3 text-right font-mono font-semibold text-sky-300">
+                                                  {formatBDT(tpVal)}
+                                                </td>
+                                                <td className="py-2.5 px-3 text-right font-mono font-semibold text-white">
+                                                  {formatBDT(mrpVal)}
+                                                </td>
+                                                <td className="py-2.5 px-3 text-center font-mono text-slate-300">
+                                                  {variant.low_stock_threshold}
+                                                </td>
+                                                <td className="py-2.5 px-3 text-right">
+                                                  <div className="inline-flex items-center gap-1">
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        setClientBarcodesVariantId(
+                                                          variant.id
+                                                        )
+                                                      }
+                                                      title="Manage Client Barcodes"
+                                                      className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-2 py-1 text-[11px] font-semibold text-sky-300 transition cursor-pointer"
+                                                    >
+                                                      <Tags className="h-3 w-3" />
+                                                      <span>Client Barcodes</span>
+                                                      <span className="rounded bg-sky-500/20 px-1 font-mono text-[10px]">
+                                                        {clientBarcodeCount}
+                                                      </span>
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        setLabelOverride(null);
+                                                        setLabelVariant(variant);
+                                                      }}
+                                                      title="Print Mother Barcode Label"
+                                                      className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-500/40 transition cursor-pointer"
+                                                    >
+                                                      <Barcode className="h-3.5 w-3.5" />
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        openEditVariantModal(variant)
+                                                      }
+                                                      title="Edit Variant"
+                                                      className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white transition cursor-pointer"
+                                                    >
+                                                      <Edit3 className="h-3.5 w-3.5" />
+                                                    </button>
+                                                  </div>
+                                                </td>
+                                              </tr>
+                                            );
+                                          })}
                                         </tbody>
                                       </table>
                                     </div>
@@ -1292,8 +1371,8 @@ export default function ProductsPage() {
                 </div>
               </div>
 
-              {/* SKU + Auto-SKU button */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* SKU, Base Code, & Mother Barcode */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
                     SKU *
@@ -1305,24 +1384,37 @@ export default function ProductsPage() {
                       value={varSku}
                       onChange={(e) => setVarSku(e.target.value)}
                       placeholder="CK-BOX-L-BLK"
-                      className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
+                      className="flex-1 min-w-0 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
                     />
                     <button
                       type="button"
                       onClick={handleAutoSuggestSku}
                       title="Auto-suggest SKU"
-                      className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-2 text-[11px] font-semibold text-emerald-300 hover:bg-slate-700 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800 px-2 py-2 text-[11px] font-semibold text-emerald-300 hover:bg-slate-700 cursor-pointer"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      <span>SKU</span>
                     </button>
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Base Code (for Prefixes)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={32}
+                    value={varBaseBarcode}
+                    onChange={(e) => setVarBaseBarcode(e.target.value)}
+                    placeholder="e.g. 10234"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-emerald-300 placeholder:text-slate-600 outline-none focus:border-emerald-400"
+                  />
                 </div>
 
                 {/* Barcode + Generate EAN-13 button */}
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Barcode (EAN-13)
+                    Mother Barcode (EAN-13)
                   </label>
                   <div className="flex gap-1.5">
                     <input
@@ -1330,22 +1422,21 @@ export default function ProductsPage() {
                       value={varBarcode}
                       onChange={(e) => setVarBarcode(e.target.value)}
                       placeholder="8941001000014"
-                      className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
+                      className="flex-1 min-w-0 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
                     />
                     <button
                       type="button"
                       onClick={() => setVarBarcode(generateEAN13Barcode())}
                       title="Generate 13-digit EAN barcode"
-                      className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2 py-2 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
                     >
                       <Wand2 className="h-3.5 w-3.5" />
-                      <span>Gen</span>
                     </button>
                   </div>
                 </div>
               </div>
 
-              {/* Pricing & Threshold */}
+              {/* Pricing (Cost, TP, MRP) & Threshold */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
@@ -1362,29 +1453,29 @@ export default function ProductsPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Retail (&#2547;) *
+                  <label className="block text-xs font-medium text-sky-300 mb-1">
+                    TP — Trade Price (&#2547;)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={varTradePrice}
+                    onChange={(e) => setVarTradePrice(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-sky-200 outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-emerald-300 mb-1">
+                    MRP (&#2547;) *
                   </label>
                   <input
                     type="number"
                     step="0.01"
                     min="0"
                     required
-                    value={varRetailPrice}
-                    onChange={(e) => setVarRetailPrice(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Wholesale (&#2547;)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={varWholesalePrice}
-                    onChange={(e) => setVarWholesalePrice(e.target.value)}
+                    value={varMrp}
+                    onChange={(e) => setVarMrp(e.target.value)}
                     className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
                   />
                 </div>
@@ -1625,10 +1716,28 @@ export default function ProductsPage() {
         </div>
       )}
 
+      {/* CLIENT BARCODES MAPPING MODAL */}
+      <ClientBarcodesModal
+        variant={activeClientBarcodesVariant}
+        customers={customers}
+        onClose={() => setClientBarcodesVariantId(null)}
+        onChanged={() => loadAllCatalog(true)}
+        onPrintSticker={(variant, override) => {
+          setLabelOverride(override);
+          setLabelVariant(variant);
+        }}
+        onToast={showToast}
+      />
+
       {/* PRINT BARCODE LABEL MODAL */}
       <BarcodeLabelModal
+        key={`${labelVariant?.id ?? "none"}-${labelOverride?.barcode ?? "mother"}`}
         variant={labelVariant}
-        onClose={() => setLabelVariant(null)}
+        override={labelOverride}
+        onClose={() => {
+          setLabelVariant(null);
+          setLabelOverride(null);
+        }}
       />
     </AppShell>
   );

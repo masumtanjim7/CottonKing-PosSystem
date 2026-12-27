@@ -28,6 +28,11 @@ class Customer(TimeStampedModel):
     phone = models.CharField(max_length=30, unique=True, db_index=True)
     email = models.EmailField(blank=True)
     address = models.TextField(blank=True)
+    barcode_prefix = models.CharField(
+        max_length=10,
+        blank=True,
+        help_text="Client barcode prefix (e.g., 33 for Shwapno, 55 for Meena Bazar, 77 for Agora).",
+    )
     group = models.ForeignKey(
         CustomerGroup,
         on_delete=models.SET_NULL,
