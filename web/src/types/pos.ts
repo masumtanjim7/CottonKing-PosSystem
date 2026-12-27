@@ -507,3 +507,123 @@ export interface VendorAPI {
   created_at: string;
   updated_at: string;
 }
+
+export type AccountType =
+  | "ASSET"
+  | "LIABILITY"
+  | "EQUITY"
+  | "INCOME"
+  | "EXPENSE";
+
+export interface AccountAPI {
+  id: string;
+  code: string;
+  name: string;
+  account_type: AccountType;
+  parent: string | null;
+  parent_code: string | null;
+  parent_name: string | null;
+  is_system: boolean;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface JournalLineAPI {
+  id: string;
+  account: string;
+  account_code: string;
+  account_name: string;
+  account_type: AccountType;
+  debit: string;
+  credit: string;
+  notes: string;
+}
+
+export interface JournalEntryAPI {
+  id: string;
+  entry_number: string;
+  date: string;
+  branch: string | null;
+  branch_code: string | null;
+  reference_type: string;
+  reference_id: string;
+  description: string;
+  is_posted: boolean;
+  created_by: number | null;
+  created_by_username: string | null;
+  total_debit: string;
+  total_credit: string;
+  lines: JournalLineAPI[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TrialBalanceRowAPI {
+  account_id: string;
+  code: string;
+  name: string;
+  account_type: AccountType;
+  total_debit: string;
+  total_credit: string;
+  net_debit: string;
+  net_credit: string;
+}
+
+export interface TrialBalanceResponse {
+  start_date: string | null;
+  end_date: string | null;
+  branch: string | null;
+  accounts: TrialBalanceRowAPI[];
+  total_debit: string;
+  total_credit: string;
+  is_balanced: boolean;
+}
+
+export interface ProfitLossLineAPI {
+  code: string;
+  name: string;
+  amount: string;
+}
+
+export interface ProfitLossResponse {
+  start_date: string | null;
+  end_date: string | null;
+  branch: string | null;
+  income: string;
+  cogs: string;
+  gross_profit: string;
+  operating_expenses: string;
+  net_profit: string;
+  income_breakdown: ProfitLossLineAPI[];
+  expense_breakdown: ProfitLossLineAPI[];
+}
+
+export interface StaffMemberAPI {
+  id: string;
+  user: UserSummary;
+  role: StaffRole;
+  branch: string | null;
+  branch_detail: BranchSummary | null;
+  phone: string;
+  employee_code: string | null;
+  has_pos_pin: boolean;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AttendanceAPI {
+  id: string;
+  staff: string;
+  staff_name: string;
+  staff_employee_code: string | null;
+  branch: string;
+  branch_detail: BranchSummary;
+  date: string;
+  check_in: string;
+  check_out: string | null;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
