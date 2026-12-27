@@ -18,6 +18,7 @@ import {
   Package,
   ReceiptText,
   Settings,
+  ShieldAlert,
   ShoppingBag,
   ShoppingCart,
   UserCog,
@@ -29,6 +30,11 @@ import {
 } from "lucide-react";
 
 import api from "@/lib/api";
+import {
+  canAccessRoute,
+  getDefaultRouteForRole,
+  resolveEffectiveRole,
+} from "@/lib/permissions";
 import { isSuperAdmin, useAuthStore } from "@/store/authStore";
 import type { FieldOrderAPI, PaginatedResponse, StaffRole } from "@/types/pos";
 
@@ -166,7 +172,12 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
     user && (user.first_name || user.last_name)
       ? `${user.first_name} ${user.last_name}`.trim()
       : user?.username || "Staff";
-  const role: StaffRole = staffProfile?.role || "CASHIER";
+  const role: StaffRole = resolveEffectiveRole(user, staffProfile);
+  const visibleNavItems = NAV_ITEMS.filter((item) =>
+    canAccessRoute(item.href, user, staffProfile)
+  );
+  const hasRouteAccess = canAccessRoute(pathname, user, staffProfile);
+  const defaultWorkspaceHref = getDefaultRouteForRole(user, staffProfile);
   const warehouseLabel = selectedBranch
     ? `${selectedBranch.name} (${selectedBranch.code})`
     : "CottonKing Main Warehouse";
@@ -247,7 +258,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
 
         {/* Navigation Links */}
         <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-1">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const navLabel =
               item.href === "/staff" && !superAdmin ? "Staff Directory" : item.label;
@@ -389,7 +400,30 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
 
         {/* Page Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto">
-          {children}
+          {hasRouteAccess ? (
+            children
+          ) : (
+            <div className="mx-auto mt-16 max-w-md rounded-2xl border border-rose-500/35 bg-slate-900/90 p-8 text-center shadow-2xl">
+              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-500/30 bg-rose-500/15">
+                <ShieldAlert className="h-6 w-6 text-rose-400" />
+              </div>
+              <h2 className="text-lg font-bold text-white">
+                Access Restricted
+              </h2>
+              <p className="mt-2 text-xs text-slate-400 leading-relaxed">
+                Your current role (
+                <strong className="font-mono text-rose-300">{role}</strong>)
+                does not have permission to view this page. Contact a CottonKing
+                SuperAdmin if you need elevated access.
+              </p>
+              <Link
+                href={defaultWorkspaceHref}
+                className="mt-6 inline-flex items-center justify-center rounded-xl bg-emerald-500 hover:bg-emerald-400 px-5 py-2.5 text-xs font-bold text-slate-950 transition"
+              >
+                Back to Allowed Workspace
+              </Link>
+            </div>
+          )}
         </main>
       </div>
     </div>

@@ -7,11 +7,13 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
   FileSpreadsheet,
   FolderKanban,
   Loader2,
   Plus,
   Printer,
+  Receipt,
   RefreshCw,
   Scale,
   Trash2,
@@ -21,18 +23,35 @@ import {
 
 import AppShell from "@/components/layout/AppShell";
 import api, { extractApiError, fetchAllPages } from "@/lib/api";
+import { exportToCsv } from "@/lib/exportCsv";
 import { formatBDT } from "@/lib/format";
 import { useAuthStore } from "@/store/authStore";
 import type {
   AccountAPI,
   AccountType,
+  ExpenseAPI,
+  ExpenseCategoryAPI,
+  ExpensePaymentMethod,
   JournalEntryAPI,
   PaginatedResponse,
   ProfitLossResponse,
   TrialBalanceResponse,
 } from "@/types/pos";
 
-type AccountingTab = "pnl" | "trial-balance" | "journals" | "accounts";
+type AccountingTab =
+  | "pnl"
+  | "expenses"
+  | "trial-balance"
+  | "journals"
+  | "accounts";
+
+const EXPENSE_METHODS: Array<{ value: ExpensePaymentMethod; label: string }> = [
+  { value: "CASH", label: "Cash" },
+  { value: "BANK_TRANSFER", label: "Bank Transfer" },
+  { value: "BKASH", label: "bKash" },
+  { value: "NAGAD", label: "Nagad" },
+  { value: "CARD", label: "Card" },
+];
 
 interface ToastState {
   id: number;
@@ -129,6 +148,23 @@ export default function AccountingPage() {
   const [accounts, setAccounts] = useState<AccountAPI[]>([]);
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [accountTypeFilter, setAccountTypeFilter] = useState<string>("");
+
+  // Operating Expenses state
+  const [expenseCategories, setExpenseCategories] = useState<
+    ExpenseCategoryAPI[]
+  >([]);
+  const [expenses, setExpenses] = useState<ExpenseAPI[]>([]);
+  const [expensesLoading, setExpensesLoading] = useState(false);
+  const [expenseCategoryFilter, setExpenseCategoryFilter] = useState("");
+  const [expModalOpen, setExpModalOpen] = useState(false);
+  const [expCategory, setExpCategory] = useState("");
+  const [expAmount, setExpAmount] = useState("");
+  const [expMethod, setExpMethod] = useState<ExpensePaymentMethod>("CASH");
+  const [expDate, setExpDate] = useState("");
+  const [expRef, setExpRef] = useState("");
+  const [expNotes, setExpNotes] = useState("");
+  const [expSaving, setExpSaving] = useState(false);
+  const [expError, setExpError] = useState<string | null>(null);
 
   // Manual Journal Entry Modal
   const [jeModalOpen, setJeModalOpen] = useState(false);
@@ -306,10 +342,193 @@ export default function AccountingPage() {
     };
   }, [hasHydrated, accessToken, activeTab, branchId, showToast]);
 
+  const fetchExpensesData = useCallback(async () => {
+    const params: Record<string, string> = {};
+    if (branchId) params.branch = branchId;
+    if (expenseCategoryFilter) params.category = expenseCategoryFilter;
+    if (startDate) params.start_date = startDate;
+    if (endDate) params.end_date = endDate;
+
+    const [cats, list] = await Promise.all([
+      fetchAllPages<ExpenseCategoryAPI>("/accounting/expense-categories/", {
+        is_active: true,
+      }),
+      fetchAllPages<ExpenseAPI>("/accounting/expenses/", params),
+    ]);
+    setExpenseCategories(cats);
+    setExpenses(list);
+  }, [branchId, expenseCategoryFilter, startDate, endDate]);
+
+  useEffect(() => {
+    if (!hasHydrated || !accessToken || activeTab !== "expenses") return;
+    let active = true;
+    const params: Record<string, string> = {};
+    if (branchId) params.branch = branchId;
+    if (expenseCategoryFilter) params.category = expenseCategoryFilter;
+    if (startDate) params.start_date = startDate;
+    if (endDate) params.end_date = endDate;
+
+    Promise.all([
+      fetchAllPages<ExpenseCategoryAPI>("/accounting/expense-categories/", {
+        is_active: true,
+      }),
+      fetchAllPages<ExpenseAPI>("/accounting/expenses/", params),
+    ])
+      .then(([cats, list]) => {
+        if (!active) return;
+        setExpenseCategories(cats);
+        setExpenses(list);
+      })
+      .catch((err) => {
+        if (active) {
+          showToast(
+            extractApiError(err, "Failed to load operating expenses."),
+            "error"
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setExpensesLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    hasHydrated,
+    accessToken,
+    activeTab,
+    branchId,
+    expenseCategoryFilter,
+    startDate,
+    endDate,
+    showToast,
+  ]);
+
+  const expenseKpis = useMemo(() => {
+    const monthPrefix = clientToday ? clientToday.slice(0, 7) : "";
+    let todayTotal = 0;
+    let monthTotal = 0;
+    let filteredTotal = 0;
+    for (const exp of expenses) {
+      const amt = Number(exp.amount) || 0;
+      filteredTotal += amt;
+      if (clientToday && exp.expense_date === clientToday) {
+        todayTotal += amt;
+      }
+      if (monthPrefix && exp.expense_date.startsWith(monthPrefix)) {
+        monthTotal += amt;
+      }
+    }
+    return { todayTotal, monthTotal, filteredTotal };
+  }, [expenses, clientToday]);
+
+  function openAddExpenseModal() {
+    setExpCategory(expenseCategories[0]?.id || "");
+    setExpAmount("");
+    setExpMethod("CASH");
+    setExpDate(todayIso());
+    setExpRef("");
+    setExpNotes("");
+    setExpError(null);
+    setExpModalOpen(true);
+  }
+
+  async function handleSaveExpense(e: FormEvent) {
+    e.preventDefault();
+    setExpError(null);
+    const amt = Number(expAmount);
+    if (!expCategory) {
+      setExpError("Select an expense category.");
+      return;
+    }
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setExpError("Enter a valid expense amount greater than zero.");
+      return;
+    }
+
+    setExpSaving(true);
+    try {
+      const { data } = await api.post<ExpenseAPI>("/accounting/expenses/", {
+        ...(branchId ? { branch: branchId } : {}),
+        category: expCategory,
+        amount: amt.toFixed(2),
+        payment_method: expMethod,
+        expense_date: expDate || todayIso(),
+        reference_no: expRef.trim(),
+        notes: expNotes.trim(),
+      });
+      setExpModalOpen(false);
+      showToast(
+        `Recorded expense ${data.expense_number} (${formatBDT(
+          data.amount
+        )}) and auto-posted to Profit & Loss.`
+      );
+      await fetchExpensesData();
+    } catch (err) {
+      setExpError(extractApiError(err, "Failed to record operating expense."));
+    } finally {
+      setExpSaving(false);
+    }
+  }
+
+  function handleExportPnlCsv() {
+    if (!pnl) return;
+    const rows: Array<Array<string | number>> = [
+      ["SECTION", "CODE", "ACCOUNT / LINE ITEM", "AMOUNT (৳)"],
+      ...pnl.income_breakdown.map((l) => ["INCOME", l.code, l.name, l.amount]),
+      ["SUMMARY", "", "Total Income", pnl.income],
+      ["SUMMARY", "5000", "Cost of Goods Sold (COGS)", pnl.cogs],
+      ["SUMMARY", "", "Gross Profit", pnl.gross_profit],
+      ...pnl.expense_breakdown.map((l) => [
+        "OPERATING EXPENSE",
+        l.code,
+        l.name,
+        l.amount,
+      ]),
+      ["SUMMARY", "", "Total Operating Expenses", pnl.operating_expenses],
+      ["SUMMARY", "", "Net Profit", pnl.net_profit],
+    ];
+    exportToCsv(
+      `cottonking-profit-loss-${startDate || "all"}-to-${endDate || "today"}.csv`,
+      rows[0].map(String),
+      rows.slice(1)
+    );
+  }
+
+  function handleExportExpensesCsv() {
+    exportToCsv(
+      `cottonking-operating-expenses-${startDate || "all"}-to-${endDate || "today"}.csv`,
+      [
+        "Expense #",
+        "Date",
+        "Category",
+        "GL Account",
+        "Payment Method",
+        "Reference No",
+        "Notes",
+        "Recorded By",
+        "Amount (৳)",
+      ],
+      expenses.map((e) => [
+        e.expense_number,
+        e.expense_date,
+        e.category_name,
+        `${e.account_code} - ${e.account_name}`,
+        e.payment_method,
+        e.reference_no,
+        e.notes,
+        e.recorded_by_username || "",
+        e.amount,
+      ])
+    );
+  }
+
   async function handleRefresh() {
     setRefreshing(true);
     try {
       if (activeTab === "pnl") await fetchPnl();
+      if (activeTab === "expenses") await fetchExpensesData();
       if (activeTab === "trial-balance") await fetchTrialBalance();
       if (activeTab === "journals") await fetchJournals();
       if (activeTab === "accounts") await fetchAccounts();
@@ -507,6 +726,21 @@ export default function AccountingPage() {
           <button
             type="button"
             onClick={() => {
+              setExpensesLoading(true);
+              setActiveTab("expenses");
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+              activeTab === "expenses"
+                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                : "text-slate-400 hover:text-slate-100 border border-transparent"
+            }`}
+          >
+            <Receipt className="h-3.5 w-3.5" />
+            <span>Operating Expenses</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setTbLoading(true);
               setActiveTab("trial-balance");
             }}
@@ -566,6 +800,40 @@ export default function AccountingPage() {
             <span>Refresh</span>
           </button>
 
+          {activeTab === "pnl" && (
+            <button
+              type="button"
+              disabled={!pnl}
+              onClick={handleExportPnlCsv}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-300 disabled:opacity-50 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export Excel (CSV)</span>
+            </button>
+          )}
+
+          {activeTab === "expenses" && (
+            <>
+              <button
+                type="button"
+                disabled={expenses.length === 0}
+                onClick={handleExportExpensesCsv}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-300 disabled:opacity-50 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export Excel (CSV)</span>
+              </button>
+              <button
+                type="button"
+                onClick={openAddExpenseModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Expense</span>
+              </button>
+            </>
+          )}
+
           {(activeTab === "pnl" || activeTab === "trial-balance") && (
             <button
               type="button"
@@ -604,8 +872,10 @@ export default function AccountingPage() {
         </div>
       </div>
 
-      {/* Date Range Picker for P&L and Trial Balance */}
-      {(activeTab === "pnl" || activeTab === "trial-balance") && (
+      {/* Date Range Picker for P&L, Expenses, and Trial Balance */}
+      {(activeTab === "pnl" ||
+        activeTab === "expenses" ||
+        activeTab === "trial-balance") && (
         <div className="mb-5 flex flex-wrap items-center gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4">
           <div className="flex items-center gap-2">
             <label className="text-xs font-medium text-slate-400">From:</label>
@@ -625,6 +895,21 @@ export default function AccountingPage() {
               className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white outline-none focus:border-emerald-400"
             />
           </div>
+          {activeTab === "expenses" && (
+            <select
+              aria-label="Filter expenses by category"
+              value={expenseCategoryFilter}
+              onChange={(e) => setExpenseCategoryFilter(e.target.value)}
+              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white outline-none focus:border-emerald-400"
+            >
+              <option value="">All Expense Categories</option>
+              {expenseCategories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
           <span className="text-xs text-slate-400 ml-auto">
             Scope:{" "}
             <strong className="text-slate-200">
@@ -633,6 +918,117 @@ export default function AccountingPage() {
                 : "CottonKing Main Warehouse"}
             </strong>
           </span>
+        </div>
+      )}
+
+      {/* TAB: OPERATING EXPENSES */}
+      {activeTab === "expenses" && (
+        <div className="space-y-5">
+          {/* KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="rounded-2xl border border-amber-500/30 bg-slate-900/80 p-5">
+              <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                Today&apos;s Expenses
+              </p>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-amber-300">
+                {formatBDT(expenseKpis.todayTotal)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-rose-500/30 bg-slate-900/80 p-5">
+              <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                This Month&apos;s Expenses
+              </p>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-rose-300">
+                {formatBDT(expenseKpis.monthTotal)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
+              <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                Filtered Period Total ({expenses.length} entries)
+              </p>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-white">
+                {formatBDT(expenseKpis.filteredTotal)}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 overflow-hidden">
+            {expensesLoading ? (
+              <div className="p-10 flex items-center justify-center gap-2 text-sm text-slate-400">
+                <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
+                <span>Loading operating expenses...</span>
+              </div>
+            ) : expenses.length === 0 ? (
+              <div className="p-12 text-center text-slate-400">
+                <Receipt className="mx-auto h-9 w-9 text-slate-600 mb-2" />
+                <p className="text-sm font-medium text-slate-300">
+                  No operating expenses recorded for this period
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Click &ldquo;Add Expense&rdquo; to log rent, transport fare,
+                  utilities, salary, or office costs directly into your P&amp;L.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      <th className="py-3 px-4">Expense #</th>
+                      <th className="py-3 px-3">Date</th>
+                      <th className="py-3 px-3">Category &amp; GL</th>
+                      <th className="py-3 px-3">Payment &amp; Ref</th>
+                      <th className="py-3 px-3">Notes</th>
+                      <th className="py-3 px-3">Recorded By</th>
+                      <th className="py-3 px-4 text-right">Amount (&#2547;)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80 text-xs">
+                    {expenses.map((exp) => (
+                      <tr
+                        key={exp.id}
+                        className="hover:bg-slate-800/40 transition"
+                      >
+                        <td className="py-3.5 px-4 font-mono font-bold text-amber-300">
+                          {exp.expense_number}
+                        </td>
+                        <td className="py-3.5 px-3 font-mono text-slate-300 whitespace-nowrap">
+                          {exp.expense_date}
+                        </td>
+                        <td className="py-3.5 px-3">
+                          <p className="font-semibold text-white">
+                            {exp.category_name}
+                          </p>
+                          <p className="font-mono text-[10px] text-slate-400">
+                            {exp.account_code} — {exp.account_name}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-3">
+                          <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-200">
+                            {exp.payment_method}
+                          </span>
+                          {exp.reference_no && (
+                            <span className="ml-1.5 font-mono text-[10px] text-slate-400">
+                              {exp.reference_no}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-3 text-slate-300 max-w-xs truncate">
+                          {exp.notes || "—"}
+                        </td>
+                        <td className="py-3.5 px-3 text-slate-400">
+                          {exp.recorded_by_username || "—"}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold text-rose-300">
+                          {formatBDT(exp.amount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1425,6 +1821,155 @@ export default function AccountingPage() {
                 >
                   {accSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   <span>Create Account</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ADD OPERATING EXPENSE */}
+      {expModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  Record Operating Expense
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Auto-posts balanced Journal Entry to Profit &amp; Loss
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExpModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {expError && (
+              <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{expError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveExpense} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Expense Category *
+                </label>
+                <select
+                  required
+                  value={expCategory}
+                  onChange={(e) => setExpCategory(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                >
+                  <option value="">Select category...</option>
+                  {expenseCategories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.account_code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Amount (&#2547;) *
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={expAmount}
+                    onChange={(e) => setExpAmount(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm font-bold text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Expense Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={expDate}
+                    onChange={(e) => setExpDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Payment Method *
+                  </label>
+                  <select
+                    value={expMethod}
+                    onChange={(e) =>
+                      setExpMethod(e.target.value as ExpensePaymentMethod)
+                    }
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                  >
+                    {EXPENSE_METHODS.map((m) => (
+                      <option key={m.value} value={m.value}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Reference / Voucher #
+                  </label>
+                  <input
+                    type="text"
+                    value={expRef}
+                    onChange={(e) => setExpRef(e.target.value)}
+                    placeholder="e.g. VCH-102"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Notes
+                </label>
+                <textarea
+                  rows={2}
+                  value={expNotes}
+                  onChange={(e) => setExpNotes(e.target.value)}
+                  placeholder="e.g. December Tongi warehouse rent / courier fare..."
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setExpModalOpen(false)}
+                  className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={expSaving}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-60 cursor-pointer"
+                >
+                  {expSaving && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  <span>Save Expense</span>
                 </button>
               </div>
             </form>

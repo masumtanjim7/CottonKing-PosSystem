@@ -1,9 +1,11 @@
 from decimal import Decimal, ROUND_HALF_UP
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import Account, JournalEntry, JournalLine
+from core.models import get_default_warehouse
+
+from .models import Account, Expense, ExpenseCategory, JournalEntry, JournalLine
 
 TWO_PLACES = Decimal("0.01")
 
@@ -478,3 +480,101 @@ def post_grn_discrepancy_entry(sale, discrepancy_amount: Decimal, user) -> Journ
         description=f"Auto-posted GRN discrepancy for {ref_id} (GRN: {sale.grn_number})",
         created_by=user,
     )
+
+
+def generate_expense_number(expense_date=None) -> str:
+    dt = expense_date or timezone.localdate()
+    prefix = f"EXP-{dt.strftime('%Y%m%d')}-"
+    last_exp = (
+        Expense.objects.filter(expense_number__startswith=prefix)
+        .order_by("-expense_number")
+        .values_list("expense_number", flat=True)
+        .first()
+    )
+    next_seq = 1
+    if last_exp:
+        suffix = last_exp[len(prefix):]
+        if suffix.isdigit():
+            next_seq = int(suffix) + 1
+    return f"{prefix}{next_seq:04d}"
+
+
+@transaction.atomic
+def record_expense(validated_data: dict, user) -> Expense:
+    """
+    Record an Operating Expense atomically and auto-post a balanced JournalEntry:
+      - Debit the category's Expense account (e.g. 5100 Operating Expenses)
+      - Credit Cash in Hand (1000) for CASH, or Bank & Mobile Banking (1010) otherwise.
+    """
+    category: ExpenseCategory = validated_data["category"]
+    if category.account.account_type != Account.AccountType.EXPENSE:
+        raise ValueError("Expense category must be linked to an EXPENSE account.")
+
+    amount = _q(validated_data["amount"])
+    if amount <= Decimal("0.00"):
+        raise ValueError("Expense amount must be greater than zero.")
+
+    branch = validated_data.get("branch") or get_default_warehouse()
+    payment_method = validated_data.get("payment_method", Expense.PaymentMethod.CASH)
+    expense_date = validated_data.get("expense_date") or timezone.localdate()
+    reference_no = (validated_data.get("reference_no") or "").strip()
+    notes = (validated_data.get("notes") or "").strip()
+
+    expense = None
+    for _ in range(5):
+        exp_number = generate_expense_number(expense_date)
+        try:
+            with transaction.atomic():
+                expense = Expense.objects.create(
+                    expense_number=exp_number,
+                    branch=branch,
+                    category=category,
+                    amount=amount,
+                    payment_method=payment_method,
+                    expense_date=expense_date,
+                    reference_no=reference_no,
+                    notes=notes,
+                    recorded_by=user,
+                )
+            break
+        except IntegrityError:
+            continue
+
+    if expense is None:
+        raise ValueError("Unable to generate a unique expense number. Please retry.")
+
+    accounts = ensure_default_accounts()
+    credit_account = (
+        accounts["1000"]
+        if payment_method == Expense.PaymentMethod.CASH
+        else accounts["1010"]
+    )
+
+    desc_suffix = f" — {notes}" if notes else ""
+    create_balanced_entry(
+        lines=[
+            {
+                "account": category.account,
+                "debit": amount,
+                "notes": f"{category.name} ({expense.expense_number})",
+            },
+            {
+                "account": credit_account,
+                "credit": amount,
+                "notes": f"Paid via {payment_method}" + (f" ({reference_no})" if reference_no else ""),
+            },
+        ],
+        date=expense_date,
+        branch=branch,
+        reference_type="EXPENSE",
+        reference_id=expense.expense_number,
+        description=f"Operating expense: {category.name}{desc_suffix}",
+        created_by=user,
+    )
+
+    return Expense.objects.select_related(
+        "branch",
+        "category",
+        "category__account",
+        "recorded_by",
+    ).get(pk=expense.pk)

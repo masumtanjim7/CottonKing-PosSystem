@@ -2,6 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 import uuid
 
+import django_filters
 from django.db.models import F, Sum
 from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
@@ -18,16 +19,19 @@ from core.permissions import IsAccountantOrAdminOrReadOnly
 from inventory.models import BranchStock
 from transactions.models import CashRegisterShift, Purchase, Sale, SaleItem
 
-from .models import Account, JournalEntry, JournalLine
+from .models import Account, Expense, ExpenseCategory, JournalEntry, JournalLine
 from .serializers import (
     AccountSerializer,
     DashboardSummarySerializer,
+    ExpenseCategorySerializer,
+    ExpenseCreateSerializer,
+    ExpenseSerializer,
     JournalEntryCreateSerializer,
     JournalEntrySerializer,
     ProfitLossResponseSerializer,
     TrialBalanceResponseSerializer,
 )
-from .services import create_balanced_entry
+from .services import create_balanced_entry, record_expense
 
 ZERO = Decimal("0.00")
 
@@ -110,6 +114,61 @@ class JournalEntryViewSet(
             .get(pk=entry.pk)
         )
         return Response(JournalEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
+
+
+class ExpenseFilter(django_filters.FilterSet):
+    start_date = django_filters.DateFilter(field_name="expense_date", lookup_expr="gte")
+    end_date = django_filters.DateFilter(field_name="expense_date", lookup_expr="lte")
+
+    class Meta:
+        model = Expense
+        fields = ["category", "branch", "payment_method", "start_date", "end_date"]
+
+
+@extend_schema(tags=["Accounting"])
+class ExpenseCategoryViewSet(viewsets.ModelViewSet):
+    queryset = ExpenseCategory.objects.select_related("account").all()
+    serializer_class = ExpenseCategorySerializer
+    permission_classes = [IsAccountantOrAdminOrReadOnly]
+    filterset_fields = ["is_active", "account"]
+    search_fields = ["name", "account__code", "account__name"]
+    ordering_fields = ["name", "created_at"]
+
+
+@extend_schema(tags=["Accounting"])
+class ExpenseViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    queryset = Expense.objects.select_related(
+        "branch",
+        "category",
+        "category__account",
+        "recorded_by",
+    ).all()
+    serializer_class = ExpenseSerializer
+    permission_classes = [IsAccountantOrAdminOrReadOnly]
+    filterset_class = ExpenseFilter
+    search_fields = [
+        "expense_number",
+        "category__name",
+        "reference_no",
+        "notes",
+        "recorded_by__username",
+    ]
+    ordering_fields = ["expense_date", "amount", "created_at"]
+
+    @extend_schema(request=ExpenseCreateSerializer, responses={201: ExpenseSerializer})
+    def create(self, request, *args, **kwargs):
+        serializer = ExpenseCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            expense = record_expense(serializer.validated_data, request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(ExpenseSerializer(expense).data, status=status.HTTP_201_CREATED)
 
 
 class DashboardSummaryView(APIView):

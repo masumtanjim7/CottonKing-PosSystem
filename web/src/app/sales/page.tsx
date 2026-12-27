@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   CloudUpload,
+  Download,
   FileText,
   Loader2,
   Printer,
@@ -26,6 +27,7 @@ import CollectPaymentModal from "@/components/pos/CollectPaymentModal";
 import DeliveryChalanModal from "@/components/pos/DeliveryChalanModal";
 import ThermalReceiptModal from "@/components/pos/ThermalReceiptModal";
 import api, { extractApiError } from "@/lib/api";
+import { exportToCsv } from "@/lib/exportCsv";
 import { formatBDT } from "@/lib/format";
 import { getCachedBusinessSetting } from "@/lib/offlineDb";
 import { useAuthStore } from "@/store/authStore";
@@ -555,19 +557,68 @@ export default function SalesPage() {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleRefresh()}
-          disabled={refreshing}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 transition cursor-pointer self-start sm:self-auto"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 text-emerald-400 ${
-              refreshing ? "animate-spin" : ""
-            }`}
-          />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {activeTab === "sales" && (
+            <button
+              type="button"
+              disabled={sales.length === 0}
+              onClick={() =>
+                exportToCsv(
+                  "cottonking-sales-history.csv",
+                  [
+                    "Invoice #",
+                    "Chalan #",
+                    "Order #",
+                    "PO #",
+                    "GRN #",
+                    "Date",
+                    "Customer",
+                    "Outlet",
+                    "Sale Type",
+                    "Total (৳)",
+                    "Paid (৳)",
+                    "Due (৳)",
+                    "Delivery Status",
+                    "Status",
+                  ],
+                  sales.map((s) => [
+                    s.invoice_number,
+                    s.chalan_number || "",
+                    s.field_order_number || "",
+                    s.po_number || "",
+                    s.grn_number || "",
+                    s.sold_at,
+                    s.customer_name || "Walk-in",
+                    s.outlet_name || "",
+                    s.sale_type,
+                    s.total_amount,
+                    s.paid_amount,
+                    s.due_amount,
+                    s.delivery_status,
+                    s.status,
+                  ])
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-300 disabled:opacity-50 transition cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export Excel (CSV)</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleRefresh()}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 transition cursor-pointer"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 text-emerald-400 ${
+                refreshing ? "animate-spin" : ""
+              }`}
+            />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {/* TAB 1: SALES HISTORY */}

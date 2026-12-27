@@ -15,6 +15,7 @@ import {
   User,
 } from "lucide-react";
 
+import { getDefaultRouteForRole } from "@/lib/permissions";
 import { useAuthStore } from "@/store/authStore";
 
 export default function LoginPage() {
@@ -23,6 +24,8 @@ export default function LoginPage() {
   const isLoading = useAuthStore((s) => s.isLoading);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const accessToken = useAuthStore((s) => s.accessToken);
+  const user = useAuthStore((s) => s.user);
+  const staffProfile = useAuthStore((s) => s.staffProfile);
   const hasHydrated = useAuthStore((s) => s.hasHydrated);
 
   const [username, setUsername] = useState("");
@@ -32,9 +35,9 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (hasHydrated && isAuthenticated && accessToken) {
-      router.replace("/dashboard");
+      router.replace(getDefaultRouteForRole(user, staffProfile));
     }
-  }, [hasHydrated, isAuthenticated, accessToken, router]);
+  }, [hasHydrated, isAuthenticated, accessToken, user, staffProfile, router]);
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -48,7 +51,8 @@ export default function LoginPage() {
 
     try {
       await login(trimmedUser, password);
-      router.replace("/dashboard");
+      const state = useAuthStore.getState();
+      router.replace(getDefaultRouteForRole(state.user, state.staffProfile));
     } catch (err) {
       const axiosErr = err as AxiosError<{ detail?: string }>;
       if (axiosErr.response?.data?.detail) {

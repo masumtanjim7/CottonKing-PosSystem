@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   FileCheck2,
   FileSpreadsheet,
   History,
@@ -34,6 +35,7 @@ import {
 import AppShell from "@/components/layout/AppShell";
 import TopSheetPrintModal from "@/components/grn/TopSheetPrintModal";
 import api, { extractApiError, fetchAllPages } from "@/lib/api";
+import { exportToCsv } from "@/lib/exportCsv";
 import { formatBDT } from "@/lib/format";
 import { getCachedBusinessSetting, playScanBeep } from "@/lib/offlineDb";
 import { useAuthStore } from "@/store/authStore";
@@ -696,19 +698,58 @@ export default function GrnTopSheetPage() {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void loadCoreData(true)}
-          disabled={refreshing}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 self-start xl:self-auto cursor-pointer"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 text-emerald-400 ${
-              refreshing ? "animate-spin" : ""
-            }`}
-          />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-2 self-start xl:self-auto">
+          {activeTab === "pending-grn" && (
+            <button
+              type="button"
+              disabled={filteredPendingGrnSales.length === 0}
+              onClick={() =>
+                exportToCsv(
+                  "cottonking-missing-pending-grn.csv",
+                  [
+                    "Chalan #",
+                    "Invoice #",
+                    "Customer",
+                    "Outlet",
+                    "Order #",
+                    "PO #",
+                    "Dispatch Date",
+                    "Chalan Amount (৳)",
+                    "GRN Status",
+                  ],
+                  filteredPendingGrnSales.map((s) => [
+                    s.chalan_number || "",
+                    s.invoice_number,
+                    s.customer_name || "",
+                    s.outlet_name || "",
+                    s.field_order_number || "",
+                    s.po_number || "",
+                    s.sold_at,
+                    s.total_amount,
+                    s.grn_status || "PENDING",
+                  ])
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-300 disabled:opacity-50 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export Excel (CSV)</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadCoreData(true)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 cursor-pointer"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 text-emerald-400 ${
+                refreshing ? "animate-spin" : ""
+              }`}
+            />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {/* ===================================================================== */}

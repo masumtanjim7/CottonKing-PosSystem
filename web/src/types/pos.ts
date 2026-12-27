@@ -859,6 +859,44 @@ export interface ProfitLossResponse {
   expense_breakdown: ProfitLossLineAPI[];
 }
 
+export type ExpensePaymentMethod =
+  | "CASH"
+  | "BANK_TRANSFER"
+  | "BKASH"
+  | "NAGAD"
+  | "CARD";
+
+export interface ExpenseCategoryAPI {
+  id: string;
+  name: string;
+  account: string;
+  account_code: string;
+  account_name: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExpenseAPI {
+  id: string;
+  expense_number: string;
+  branch: string | null;
+  branch_code: string | null;
+  category: string;
+  category_name: string;
+  account_code: string;
+  account_name: string;
+  amount: string;
+  payment_method: ExpensePaymentMethod;
+  expense_date: string;
+  reference_no: string;
+  notes: string;
+  recorded_by: number | null;
+  recorded_by_username: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface StaffMemberAPI {
   id: string;
   user: UserSummary;

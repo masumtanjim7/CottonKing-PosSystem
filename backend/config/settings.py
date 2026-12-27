@@ -231,6 +231,7 @@ SPECTACULAR_SETTINGS = {
         "TopSheetItemStatusEnum": "transactions.models.TopSheetItem.Status",
         "SalePaymentMethodEnum": "transactions.models.SalePayment.Method",
         "CustomerPaymentMethodEnum": "transactions.models.CustomerPayment.Method",
+        "ExpensePaymentMethodEnum": "accounting.models.Expense.PaymentMethod",
     },
 }
 

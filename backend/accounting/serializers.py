@@ -4,7 +4,8 @@ from rest_framework import serializers
 
 from core.models import Branch
 
-from .models import Account, JournalEntry, JournalLine
+from .models import Account, Expense, ExpenseCategory, JournalEntry, JournalLine
+from .services import ensure_default_accounts
 
 
 class AccountSerializer(serializers.ModelSerializer):
@@ -206,3 +207,94 @@ class ProfitLossResponseSerializer(serializers.Serializer):
     net_profit = serializers.DecimalField(max_digits=14, decimal_places=2)
     income_breakdown = ProfitLossAccountLineSerializer(many=True)
     expense_breakdown = ProfitLossAccountLineSerializer(many=True)
+
+
+# ---------------------------------------------------------------------------
+# Operating Expenses
+# ---------------------------------------------------------------------------
+
+
+class ExpenseCategorySerializer(serializers.ModelSerializer):
+    account = serializers.PrimaryKeyRelatedField(
+        queryset=Account.objects.filter(account_type=Account.AccountType.EXPENSE, is_active=True),
+        required=False,
+    )
+    account_code = serializers.CharField(source="account.code", read_only=True)
+    account_name = serializers.CharField(source="account.name", read_only=True)
+
+    class Meta:
+        model = ExpenseCategory
+        fields = (
+            "id",
+            "name",
+            "account",
+            "account_code",
+            "account_name",
+            "is_active",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = ("id", "account_code", "account_name", "created_at", "updated_at")
+
+    def validate(self, attrs):
+        if self.instance is None and not attrs.get("account"):
+            attrs["account"] = ensure_default_accounts()["5100"]
+        return attrs
+
+
+class ExpenseSerializer(serializers.ModelSerializer):
+    branch_code = serializers.CharField(source="branch.code", read_only=True, default=None)
+    category_name = serializers.CharField(source="category.name", read_only=True)
+    account_code = serializers.CharField(source="category.account.code", read_only=True)
+    account_name = serializers.CharField(source="category.account.name", read_only=True)
+    recorded_by_username = serializers.CharField(
+        source="recorded_by.username",
+        read_only=True,
+        default=None,
+    )
+
+    class Meta:
+        model = Expense
+        fields = (
+            "id",
+            "expense_number",
+            "branch",
+            "branch_code",
+            "category",
+            "category_name",
+            "account_code",
+            "account_name",
+            "amount",
+            "payment_method",
+            "expense_date",
+            "reference_no",
+            "notes",
+            "recorded_by",
+            "recorded_by_username",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class ExpenseCreateSerializer(serializers.Serializer):
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    category = serializers.PrimaryKeyRelatedField(
+        queryset=ExpenseCategory.objects.filter(is_active=True)
+    )
+    amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+    )
+    payment_method = serializers.ChoiceField(
+        choices=Expense.PaymentMethod.choices,
+        default=Expense.PaymentMethod.CASH,
+    )
+    expense_date = serializers.DateField(required=False)
+    reference_no = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    notes = serializers.CharField(required=False, allow_blank=True, default="")

@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Crown } from "lucide-react";
 
+import { getDefaultRouteForRole } from "@/lib/permissions";
 import { useAuthStore } from "@/store/authStore";
 
 export default function RootRedirectPage() {
@@ -11,15 +12,17 @@ export default function RootRedirectPage() {
   const hasHydrated = useAuthStore((s) => s.hasHydrated);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const accessToken = useAuthStore((s) => s.accessToken);
+  const user = useAuthStore((s) => s.user);
+  const staffProfile = useAuthStore((s) => s.staffProfile);
 
   useEffect(() => {
     if (!hasHydrated) return;
     if (isAuthenticated && accessToken) {
-      router.replace("/dashboard");
+      router.replace(getDefaultRouteForRole(user, staffProfile));
     } else {
       router.replace("/login");
     }
-  }, [hasHydrated, isAuthenticated, accessToken, router]);
+  }, [hasHydrated, isAuthenticated, accessToken, user, staffProfile, router]);
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-[#0b1120] text-slate-200 gap-4">

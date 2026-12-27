@@ -6,7 +6,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
-from core.models import TimeStampedModel
+from core.models import TimeStampedModel, get_default_warehouse
 
 User = get_user_model()
 
@@ -15,6 +15,12 @@ def generate_entry_number() -> str:
     date_part = timezone.localdate().strftime("%Y%m%d")
     suffix = uuid.uuid4().hex[:6].upper()
     return f"JE-{date_part}-{suffix}"
+
+
+def generate_fallback_expense_number() -> str:
+    date_part = timezone.localdate().strftime("%Y%m%d")
+    suffix = uuid.uuid4().hex[:6].upper()
+    return f"EXP-{date_part}-{suffix}"
 
 
 class Account(TimeStampedModel):
@@ -123,3 +129,87 @@ class JournalLine(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.entry.entry_number} | {self.account.code} D:{self.debit} C:{self.credit}"
+
+
+class ExpenseCategory(TimeStampedModel):
+    name = models.CharField(max_length=120, unique=True)
+    account = models.ForeignKey(
+        Account,
+        on_delete=models.PROTECT,
+        related_name="expense_categories",
+        limit_choices_to={"account_type": Account.AccountType.EXPENSE},
+    )
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name = "Expense Category"
+        verbose_name_plural = "Expense Categories"
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.account.code})"
+
+
+class Expense(TimeStampedModel):
+    class PaymentMethod(models.TextChoices):
+        CASH = "CASH", "Cash"
+        BANK_TRANSFER = "BANK_TRANSFER", "Bank Transfer"
+        BKASH = "BKASH", "bKash"
+        NAGAD = "NAGAD", "Nagad"
+        CARD = "CARD", "Card"
+
+    expense_number = models.CharField(
+        max_length=32,
+        unique=True,
+        db_index=True,
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="expenses",
+    )
+    category = models.ForeignKey(
+        ExpenseCategory,
+        on_delete=models.PROTECT,
+        related_name="expenses",
+    )
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.CASH,
+    )
+    expense_date = models.DateField(default=timezone.localdate, db_index=True)
+    reference_no = models.CharField(max_length=100, blank=True)
+    notes = models.TextField(blank=True)
+    recorded_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recorded_expenses",
+    )
+
+    class Meta:
+        ordering = ["-expense_date", "-created_at"]
+        indexes = [
+            models.Index(fields=["expense_date", "category"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.expense_number:
+            self.expense_number = generate_fallback_expense_number()
+        if not self.branch_id:
+            default_wh = get_default_warehouse()
+            if default_wh is not None:
+                self.branch = default_wh
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"{self.expense_number} | {self.category.name} ({self.amount})"

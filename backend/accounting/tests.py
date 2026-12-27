@@ -206,9 +206,51 @@ class AccountingAndReportsTest(TestCase):
         expected = [
             "/api/v1/accounting/accounts/",
             "/api/v1/accounting/journals/",
+            "/api/v1/accounting/expense-categories/",
+            "/api/v1/accounting/expenses/",
             "/api/v1/reports/dashboard-summary/",
             "/api/v1/reports/trial-balance/",
             "/api/v1/reports/profit-loss/",
         ]
         for path in expected:
             self.assertIn(path, paths)
+
+    def test_operating_expense_auto_posts_and_updates_profit_loss(self):
+        self.client.force_authenticate(user=self.admin)
+        accounts = ensure_default_accounts()
+
+        cat_resp = self.client.post(
+            "/api/v1/accounting/expense-categories/",
+            {"name": "Transport & Delivery Fare", "account": str(accounts["5100"].id)},
+            format="json",
+        )
+        self.assertEqual(cat_resp.status_code, status.HTTP_201_CREATED)
+
+        exp_resp = self.client.post(
+            "/api/v1/accounting/expenses/",
+            {
+                "branch": str(self.branch.id),
+                "category": cat_resp.data["id"],
+                "amount": "2500.00",
+                "payment_method": "BKASH",
+                "reference_no": "BKX-9912",
+                "notes": "Mirpur delivery van fare",
+            },
+            format="json",
+        )
+        self.assertEqual(exp_resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(exp_resp.data["expense_number"].startswith("EXP-"))
+
+        je = JournalEntry.objects.get(
+            reference_type="EXPENSE",
+            reference_id=exp_resp.data["expense_number"],
+        )
+        self.assertEqual(je.lines.get(debit__gt=0).account.code, "5100")
+        self.assertEqual(je.lines.get(debit__gt=0).debit, Decimal("2500.00"))
+        self.assertEqual(je.lines.get(credit__gt=0).account.code, "1010")
+        self.assertEqual(je.lines.get(credit__gt=0).credit, Decimal("2500.00"))
+
+        pl_resp = self.client.get(f"/api/v1/reports/profit-loss/?branch={self.branch.id}")
+        self.assertEqual(pl_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(pl_resp.data["operating_expenses"], "2500.00")
+        self.assertEqual(pl_resp.data["net_profit"], "-2500.00")

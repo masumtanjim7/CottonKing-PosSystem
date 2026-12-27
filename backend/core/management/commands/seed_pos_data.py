@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
+from accounting.models import ExpenseCategory
 from accounting.services import ensure_default_accounts
 from catalog.models import Category, Product, ProductVariant, UnitOfMeasure, VariantBarcode
 from core.models import Branch, BusinessSetting
@@ -39,8 +40,20 @@ class Command(BaseCommand):
             },
         )
 
-        # 3. Default Chart of Accounts
+        # 3. Default Chart of Accounts & Operating Expense Categories
         accounts = ensure_default_accounts()
+        expense_cat_names = [
+            "Warehouse Rent",
+            "Transport & Delivery Fare",
+            "Utilities & Electricity",
+            "Staff Salary",
+            "Office & Tea/Snacks",
+        ]
+        for cat_name in expense_cat_names:
+            ExpenseCategory.objects.get_or_create(
+                name=cat_name,
+                defaults={"account": accounts["5100"], "is_active": True},
+            )
 
         # 4. Units of Measure
         uom_specs = [

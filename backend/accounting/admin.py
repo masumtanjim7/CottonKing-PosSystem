@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Account, JournalEntry, JournalLine
+from .models import Account, Expense, ExpenseCategory, JournalEntry, JournalLine
 
 
 @admin.register(Account)
@@ -37,3 +37,31 @@ class JournalEntryAdmin(admin.ModelAdmin):
     autocomplete_fields = ("branch", "created_by")
     readonly_fields = ("id", "created_at", "updated_at")
     inlines = [JournalLineInline]
+
+
+@admin.register(ExpenseCategory)
+class ExpenseCategoryAdmin(admin.ModelAdmin):
+    list_display = ("name", "account", "is_active", "created_at")
+    list_filter = ("is_active", "account")
+    search_fields = ("name", "account__code", "account__name")
+    autocomplete_fields = ("account",)
+    readonly_fields = ("id", "created_at", "updated_at")
+
+
+@admin.register(Expense)
+class ExpenseAdmin(admin.ModelAdmin):
+    list_display = (
+        "expense_number",
+        "category",
+        "amount",
+        "payment_method",
+        "expense_date",
+        "branch",
+        "reference_no",
+        "recorded_by",
+    )
+    list_filter = ("category", "payment_method", "branch", "expense_date")
+    search_fields = ("expense_number", "category__name", "reference_no", "notes", "recorded_by__username")
+    date_hierarchy = "expense_date"
+    autocomplete_fields = ("branch", "category", "recorded_by")
+    readonly_fields = ("id", "created_at", "updated_at")

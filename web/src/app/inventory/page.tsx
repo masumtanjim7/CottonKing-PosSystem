@@ -9,6 +9,7 @@ import {
   Boxes,
   CheckCircle2,
   ClipboardList,
+  Download,
   Loader2,
   PackageCheck,
   Plus,
@@ -22,6 +23,7 @@ import {
 
 import AppShell from "@/components/layout/AppShell";
 import api, { extractApiError, fetchAllPages } from "@/lib/api";
+import { exportToCsv } from "@/lib/exportCsv";
 import { useAuthStore } from "@/store/authStore";
 import type {
   BranchStockAPI,
@@ -577,14 +579,53 @@ export default function InventoryPage() {
           </button>
 
           {activeTab === "stock" && (
-            <button
-              type="button"
-              onClick={openGenericAdjustModal}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 transition cursor-pointer"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>Adjust Stock</span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={branchStocks.length === 0}
+                onClick={() =>
+                  exportToCsv(
+                    "cottonking-warehouse-stock.csv",
+                    [
+                      "SKU",
+                      "Barcode",
+                      "Product",
+                      "Size",
+                      "Color",
+                      "Pack Size",
+                      "Warehouse",
+                      "Current Qty",
+                      "Low Stock Threshold",
+                      "Status",
+                    ],
+                    branchStocks.map((row) => [
+                      row.sku,
+                      row.barcode || "",
+                      row.product_name,
+                      row.size,
+                      row.color,
+                      row.pack_size,
+                      `${row.branch_code} - ${row.branch_name}`,
+                      row.quantity,
+                      row.low_stock_threshold,
+                      row.is_low_stock ? "LOW STOCK" : "OK",
+                    ])
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-300 disabled:opacity-50 transition cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export Excel (CSV)</span>
+              </button>
+              <button
+                type="button"
+                onClick={openGenericAdjustModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 transition cursor-pointer"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>Adjust Stock</span>
+              </button>
+            </>
           )}
 
           {activeTab === "transfers" && (

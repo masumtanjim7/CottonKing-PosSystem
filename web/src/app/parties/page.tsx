@@ -6,6 +6,7 @@ import {
   Banknote,
   Building2,
   CheckCircle2,
+  Download,
   Edit3,
   Loader2,
   MapPin,
@@ -23,6 +24,7 @@ import {
 import AppShell from "@/components/layout/AppShell";
 import CollectPaymentModal from "@/components/pos/CollectPaymentModal";
 import api, { extractApiError, fetchAllPages } from "@/lib/api";
+import { exportToCsv } from "@/lib/exportCsv";
 import { formatBDT } from "@/lib/format";
 import { useAuthStore } from "@/store/authStore";
 import type {
@@ -664,14 +666,51 @@ export default function PartiesPage() {
           </button>
 
           {activeTab === "customers" && (
-            <button
-              type="button"
-              onClick={openCreateCustomer}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Add Customer</span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={filteredCustomers.length === 0}
+                onClick={() =>
+                  exportToCsv(
+                    "cottonking-customer-due-ledger.csv",
+                    [
+                      "Customer Name",
+                      "Barcode Prefix",
+                      "Phone",
+                      "Email",
+                      "Group",
+                      "Outlets Count",
+                      "Loyalty Points",
+                      "Total Due Balance (৳)",
+                      "Status",
+                    ],
+                    filteredCustomers.map((c) => [
+                      c.name,
+                      c.barcode_prefix || "",
+                      c.phone,
+                      c.email || "",
+                      c.group_name || "",
+                      c.outlets?.length ?? 0,
+                      c.loyalty_points,
+                      c.credit_balance,
+                      c.is_active ? "Active" : "Inactive",
+                    ])
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-300 disabled:opacity-50 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export Excel (CSV)</span>
+              </button>
+              <button
+                type="button"
+                onClick={openCreateCustomer}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Customer</span>
+              </button>
+            </>
           )}
           {activeTab === "customer-groups" && (
             <button
