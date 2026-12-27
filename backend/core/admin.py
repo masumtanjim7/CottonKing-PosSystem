@@ -50,10 +50,11 @@ class AttendanceAdmin(admin.ModelAdmin):
         "staff",
         "branch",
         "date",
+        "status",
         "check_in",
         "check_out",
     )
-    list_filter = ("branch", "date")
+    list_filter = ("status", "branch", "date")
     search_fields = (
         "staff__user__username",
         "staff__user__first_name",

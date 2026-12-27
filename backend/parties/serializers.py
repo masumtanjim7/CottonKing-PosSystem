@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Customer, CustomerGroup, Vendor, VendorGroup
+from .models import Customer, CustomerGroup, CustomerOutlet, Vendor, VendorGroup
 
 
 class CustomerGroupSerializer(serializers.ModelSerializer):
@@ -17,6 +17,27 @@ class CustomerGroupSerializer(serializers.ModelSerializer):
         read_only_fields = ("id", "created_at", "updated_at")
 
 
+class CustomerOutletSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+
+    class Meta:
+        model = CustomerOutlet
+        fields = (
+            "id",
+            "customer",
+            "customer_name",
+            "name",
+            "outlet_code",
+            "contact_person",
+            "phone",
+            "address",
+            "is_active",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = ("id", "customer_name", "created_at", "updated_at")
+
+
 class CustomerSerializer(serializers.ModelSerializer):
     group_name = serializers.CharField(source="group.name", read_only=True, default=None)
     group_discount_percent = serializers.DecimalField(
@@ -26,6 +47,7 @@ class CustomerSerializer(serializers.ModelSerializer):
         read_only=True,
         default=None,
     )
+    outlets = CustomerOutletSerializer(many=True, read_only=True)
 
     class Meta:
         model = Customer
@@ -41,6 +63,7 @@ class CustomerSerializer(serializers.ModelSerializer):
             "loyalty_points",
             "credit_balance",
             "is_active",
+            "outlets",
             "created_at",
             "updated_at",
         )
@@ -48,6 +71,7 @@ class CustomerSerializer(serializers.ModelSerializer):
             "id",
             "group_name",
             "group_discount_percent",
+            "outlets",
             "created_at",
             "updated_at",
         )

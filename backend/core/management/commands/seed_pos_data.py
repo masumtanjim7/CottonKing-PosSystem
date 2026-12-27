@@ -8,11 +8,11 @@ from catalog.models import Category, Product, ProductVariant, UnitOfMeasure
 from core.models import Branch, BusinessSetting
 from inventory.models import BranchStock, StockMovement
 from inventory.services import adjust_stock
-from parties.models import Customer, CustomerGroup, Vendor, VendorGroup
+from parties.models import Customer, CustomerGroup, CustomerOutlet, Vendor, VendorGroup
 
 
 class Command(BaseCommand):
-    help = "Idempotently seed demo data for the CottonKing POS system."
+    help = "Idempotently seed demo data for CottonKing's single-warehouse B2B wholesale & retail POS."
 
     @transaction.atomic
     def handle(self, *args, **options):
@@ -21,31 +21,20 @@ class Command(BaseCommand):
         setting.company_name = "CottonKing"
         setting.currency_symbol = "৳"
         setting.default_vat_rate = Decimal("5.00")
-        setting.receipt_header = "CottonKing — Premium Everyday Essentials"
-        setting.receipt_footer = "Thank you for shopping at CottonKing! Exchange within 7 days with receipt."
+        setting.receipt_header = "CottonKing — B2B Wholesale & Retail Distribution"
+        setting.receipt_footer = "Thank you for partnering with CottonKing! Quality guaranteed."
         setting.tax_registration_no = "BIN-004812937-0102"
         setting.save()
 
-        # 2. Branches
-        warehouse, _ = Branch.objects.get_or_create(
+        # 2. Single Primary Warehouse
+        warehouse, _ = Branch.objects.update_or_create(
             code="WH-01",
             defaults={
-                "name": "Central Warehouse",
+                "name": "CottonKing Main Warehouse",
                 "branch_type": Branch.BranchType.WAREHOUSE,
                 "address": "Plot 14, BSCIC Industrial Estate, Tongi, Gazipur",
                 "phone": "+8801711000100",
                 "email": "warehouse@cottonking.com.bd",
-                "is_active": True,
-            },
-        )
-        outlet, _ = Branch.objects.get_or_create(
-            code="BR-01",
-            defaults={
-                "name": "Mirpur Flagship Outlet",
-                "branch_type": Branch.BranchType.OUTLET,
-                "address": "House 22, Road 3, Mirpur-10 Circle, Dhaka 1216",
-                "phone": "+8801711000101",
-                "email": "mirpur@cottonking.com.bd",
                 "is_active": True,
             },
         )
@@ -82,7 +71,7 @@ class Command(BaseCommand):
             )
             categories[slug] = cat
 
-        # 6. 5 Realistic CottonKing Products + 15 ProductVariants
+        # 6. 5 Realistic CottonKing Products + 15 ProductVariants stocked in WH-01
         product_specs = [
             {
                 "name": "CottonKing Combed Cotton Ankle Socks",
@@ -91,9 +80,9 @@ class Command(BaseCommand):
                 "vat_rate": Decimal("5.00"),
                 "description": "Breathable combed cotton everyday ankle socks with reinforced heel and toe.",
                 "variants": [
-                    ("CK-SCK-ANK-BLK-1P", "8941001000014", "Free Size", "Black", "1-Pair", "65.00", "130.00", "95.00", 20, 150, 40),
-                    ("CK-SCK-ANK-WHT-3P", "8941001000021", "Free Size", "White", "3-Pack", "180.00", "350.00", "260.00", 15, 100, 25),
-                    ("CK-SCK-ANK-AST-12P", "8941001000038", "Free Size", "Assorted", "12-Pack", "680.00", "1250.00", "950.00", 10, 60, 12),
+                    ("CK-SCK-ANK-BLK-1P", "8941001000014", "Free Size", "Black", "1-Pair", "65.00", "130.00", "95.00", 25, 300),
+                    ("CK-SCK-ANK-WHT-3P", "8941001000021", "Free Size", "White", "3-Pack", "180.00", "350.00", "260.00", 20, 220),
+                    ("CK-SCK-ANK-AST-12P", "8941001000038", "Free Size", "Assorted", "12-Pack", "680.00", "1250.00", "950.00", 15, 140),
                 ],
             },
             {
@@ -103,9 +92,9 @@ class Command(BaseCommand):
                 "vat_rate": Decimal("5.00"),
                 "description": "Anti-odor mercerized cotton formal crew socks for office wear.",
                 "variants": [
-                    ("CK-SCK-FRM-NVY-1P", "8941001000045", "Free Size", "Navy", "1-Pair", "80.00", "160.00", "115.00", 15, 120, 30),
-                    ("CK-SCK-FRM-CHR-3P", "8941001000052", "Free Size", "Charcoal", "3-Pack", "225.00", "440.00", "320.00", 12, 90, 20),
-                    ("CK-SCK-FRM-BLK-6P", "8941001000069", "Free Size", "Black", "6-Pack Box", "430.00", "820.00", "610.00", 10, 50, 8),
+                    ("CK-SCK-FRM-NVY-1P", "8941001000045", "Free Size", "Navy", "1-Pair", "80.00", "160.00", "115.00", 20, 260),
+                    ("CK-SCK-FRM-CHR-3P", "8941001000052", "Free Size", "Charcoal", "3-Pack", "225.00", "440.00", "320.00", 15, 180),
+                    ("CK-SCK-FRM-BLK-6P", "8941001000069", "Free Size", "Black", "6-Pack Box", "430.00", "820.00", "610.00", 12, 110),
                 ],
             },
             {
@@ -115,9 +104,9 @@ class Command(BaseCommand):
                 "vat_rate": Decimal("5.00"),
                 "description": "95% combed cotton 5% elastane comfort waistband boxer briefs.",
                 "variants": [
-                    ("CK-UND-BOX-M-BLK", "8941001000076", "M", "Black", "1pc", "165.00", "320.00", "235.00", 15, 110, 28),
-                    ("CK-UND-BOX-L-NVY", "8941001000083", "L", "Navy", "1pc", "165.00", "320.00", "235.00", 15, 115, 32),
-                    ("CK-UND-BOX-XL-GRY-3P", "8941001000090", "XL", "Grey Melange", "3-Pack", "460.00", "890.00", "660.00", 10, 75, 15),
+                    ("CK-UND-BOX-M-BLK", "8941001000076", "M", "Black", "1pc", "165.00", "320.00", "235.00", 20, 240),
+                    ("CK-UND-BOX-L-NVY", "8941001000083", "L", "Navy", "1pc", "165.00", "320.00", "235.00", 20, 250),
+                    ("CK-UND-BOX-XL-GRY-3P", "8941001000090", "XL", "Grey Melange", "3-Pack", "460.00", "890.00", "660.00", 12, 150),
                 ],
             },
             {
@@ -127,9 +116,9 @@ class Command(BaseCommand):
                 "vat_rate": Decimal("5.00"),
                 "description": "Soft ribbed cotton trunks designed for humid tropical weather.",
                 "variants": [
-                    ("CK-UND-TRK-S-ASH", "8941001000106", "S", "Ash", "1pc", "140.00", "270.00", "200.00", 12, 85, 18),
-                    ("CK-UND-TRK-M-MRN", "8941001000113", "M", "Maroon", "1pc", "140.00", "270.00", "200.00", 12, 95, 22),
-                    ("CK-UND-TRK-L-AST-3P", "8941001000120", "L", "Assorted", "3-Pack", "395.00", "760.00", "570.00", 10, 65, 10),
+                    ("CK-UND-TRK-S-ASH", "8941001000106", "S", "Ash", "1pc", "140.00", "270.00", "200.00", 15, 190),
+                    ("CK-UND-TRK-M-MRN", "8941001000113", "M", "Maroon", "1pc", "140.00", "270.00", "200.00", 15, 210),
+                    ("CK-UND-TRK-L-AST-3P", "8941001000120", "L", "Assorted", "3-Pack", "395.00", "760.00", "570.00", 10, 130),
                 ],
             },
             {
@@ -139,9 +128,9 @@ class Command(BaseCommand):
                 "vat_rate": Decimal("5.00"),
                 "description": "Ultra-soft 100% pure cotton sleeveless vest with durable rib knit.",
                 "variants": [
-                    ("CK-VST-SLV-M-WHT", "8941001000137", "M", "White", "1pc", "115.00", "220.00", "165.00", 20, 140, 35),
-                    ("CK-VST-SLV-L-WHT", "8941001000144", "L", "White", "1pc", "120.00", "230.00", "170.00", 20, 130, 30),
-                    ("CK-VST-SLV-XL-BLK-3P", "8941001000151", "XL", "Black", "3-Pack", "335.00", "650.00", "485.00", 10, 70, 9),
+                    ("CK-VST-SLV-M-WHT", "8941001000137", "M", "White", "1pc", "115.00", "220.00", "165.00", 25, 320),
+                    ("CK-VST-SLV-L-WHT", "8941001000144", "L", "White", "1pc", "120.00", "230.00", "170.00", 25, 280),
+                    ("CK-VST-SLV-XL-BLK-3P", "8941001000151", "XL", "Black", "3-Pack", "335.00", "650.00", "485.00", 12, 140),
                 ],
             },
         ]
@@ -171,7 +160,6 @@ class Command(BaseCommand):
                 wholesale_price,
                 low_thresh,
                 wh_qty,
-                br_qty,
             ) in p_spec["variants"]:
                 variant, _ = ProductVariant.objects.get_or_create(
                     sku=sku,
@@ -190,21 +178,19 @@ class Command(BaseCommand):
                 )
                 variants_count += 1
 
-                # Seed initial stock idempotently (only when BranchStock row does not yet exist)
-                for branch, initial_qty in ((warehouse, wh_qty), (outlet, br_qty)):
-                    if not BranchStock.objects.filter(branch=branch, variant=variant).exists():
-                        adjust_stock(
-                            branch=branch,
-                            variant=variant,
-                            quantity_change=initial_qty,
-                            movement_type=StockMovement.MovementType.ADJUSTMENT,
-                            user=None,
-                            reference_id="SEED-INITIAL",
-                            notes="Initial seeded stock balance",
-                        )
-                        stocks_seeded += 1
+                if not BranchStock.objects.filter(branch=warehouse, variant=variant).exists():
+                    adjust_stock(
+                        branch=warehouse,
+                        variant=variant,
+                        quantity_change=wh_qty,
+                        movement_type=StockMovement.MovementType.ADJUSTMENT,
+                        user=None,
+                        reference_id="SEED-WH-INITIAL",
+                        notes="Initial warehouse stock balance",
+                    )
+                    stocks_seeded += 1
 
-        # 7. Parties: CustomerGroups, Customers, VendorGroup, Vendor
+        # 7. Customer Groups, Walk-in & B2B Wholesale Clients with Dhaka Outlets
         walkin_group, _ = CustomerGroup.objects.get_or_create(
             name="Walk-in",
             defaults={"default_discount_percent": Decimal("0.00"), "is_active": True},
@@ -219,22 +205,75 @@ class Command(BaseCommand):
             defaults={
                 "name": "Walk-in Customer",
                 "email": "walkin@cottonking.com.bd",
-                "address": "Mirpur-10, Dhaka",
+                "address": "Tongi / Dhaka Retail Counter",
                 "group": walkin_group,
                 "loyalty_points": 0,
             },
         )
-        Customer.objects.get_or_create(
-            phone="+8801811223355",
-            defaults={
-                "name": "New Market Fashion House",
-                "email": "orders@nmfashion.com.bd",
-                "address": "Shop 42, Dhaka New Market, Dhaka",
-                "group": wholesale_group,
-                "loyalty_points": 250,
-            },
-        )
 
+        b2b_clients = [
+            {
+                "name": "Shwapno",
+                "phone": "+8801711100001",
+                "email": "procurement@shwapno.com",
+                "address": "Novo Tower, 270 Tejgaon I/A, Dhaka 1208",
+                "outlets": [
+                    ("Shwapno Mirpur 10", "SHW-MRP10", "Kamrul Hasan", "+8801711100101", "Plot 12, Begum Rokeya Sarani, Mirpur-10, Dhaka"),
+                    ("Shwapno Uttara", "SHW-UTR07", "Mahmudul Karim", "+8801711100102", "House 18, Road 7, Sector 7, Uttara, Dhaka"),
+                    ("Shwapno Dhanmondi 27", "SHW-DMD27", "Nusrat Jahan", "+8801711100103", "House 45, Road 27, Dhanmondi, Dhaka"),
+                ],
+            },
+            {
+                "name": "Meena Bazar",
+                "phone": "+8801711100002",
+                "email": "supplychain@meenabazar.com.bd",
+                "address": "House 44, Road 16 (Old 27), Dhanmondi, Dhaka",
+                "outlets": [
+                    ("Meena Bazar Dhanmondi", "MNB-DMD01", "Tariqul Islam", "+8801711100201", "House 44, Satmasjid Road, Dhanmondi, Dhaka"),
+                    ("Meena Bazar Banani", "MNB-BNN01", "Farhana Akter", "+8801711100202", "House 62, Road 11, Block F, Banani, Dhaka"),
+                    ("Meena Bazar Gulshan 2", "MNB-GLS02", "Sajid Rahman", "+8801711100203", "Road 71, Circle 2, Gulshan, Dhaka"),
+                ],
+            },
+            {
+                "name": "Arogga",
+                "phone": "+8801711100003",
+                "email": "merchandising@arogga.com",
+                "address": "Tejgaon Industrial Area, Dhaka 1208",
+                "outlets": [
+                    ("Arogga Central Hub", "ARG-HUB01", "Shafiqul Alam", "+8801711100301", "Warehouse 5, Nabisco Link Road, Tejgaon, Dhaka"),
+                    ("Arogga Mohakhali Depot", "ARG-MHK02", "Rashedul Haque", "+8801711100302", "House 29, Mohakhali DOHS Link, Dhaka"),
+                ],
+            },
+        ]
+
+        outlets_seeded = 0
+        for client_spec in b2b_clients:
+            customer, _ = Customer.objects.get_or_create(
+                phone=client_spec["phone"],
+                defaults={
+                    "name": client_spec["name"],
+                    "email": client_spec["email"],
+                    "address": client_spec["address"],
+                    "group": wholesale_group,
+                    "is_active": True,
+                },
+            )
+            for outlet_name, code, contact, phone, addr in client_spec["outlets"]:
+                _, created = CustomerOutlet.objects.get_or_create(
+                    customer=customer,
+                    name=outlet_name,
+                    defaults={
+                        "outlet_code": code,
+                        "contact_person": contact,
+                        "phone": phone,
+                        "address": addr,
+                        "is_active": True,
+                    },
+                )
+                if created:
+                    outlets_seeded += 1
+
+        # 8. Vendor Group & Sample Vendor
         vendor_group, _ = VendorGroup.objects.get_or_create(
             name="Local Knitwear & Hosiery Mills",
             defaults={"is_active": True},
@@ -252,9 +291,10 @@ class Command(BaseCommand):
 
         self.stdout.write(
             self.style.SUCCESS(
-                f"CottonKing POS demo data seeded successfully: "
-                f"2 branches, {len(accounts)} accounts, {len(uoms)} UOMs, "
-                f"{len(categories)} categories, {len(product_specs)} products, "
-                f"{variants_count} variants ({stocks_seeded} new branch stock records)."
+                f"CottonKing B2B POS demo data seeded: 1 warehouse ({warehouse.code}), "
+                f"{len(accounts)} accounts, {len(uoms)} UOMs, {len(categories)} categories, "
+                f"{len(product_specs)} products, {variants_count} variants "
+                f"({stocks_seeded} new warehouse stock records), 3 B2B clients "
+                f"({outlets_seeded} new Dhaka outlets)."
             )
         )

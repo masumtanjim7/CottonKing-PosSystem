@@ -2,6 +2,7 @@ from django.contrib import admin
 
 from .models import (
     CashRegisterShift,
+    CustomerPayment,
     Purchase,
     PurchaseItem,
     Sale,
@@ -74,19 +75,24 @@ class SalePaymentInline(admin.TabularInline):
 class SaleAdmin(admin.ModelAdmin):
     list_display = (
         "invoice_number",
+        "chalan_number",
         "branch",
         "customer",
+        "outlet",
         "cashier",
         "sale_type",
         "total_amount",
         "paid_amount",
+        "due_amount",
         "status",
+        "delivery_status",
         "is_offline_synced",
         "has_stock_discrepancy",
         "sold_at",
     )
     list_filter = (
         "status",
+        "delivery_status",
         "sale_type",
         "branch",
         "is_offline_synced",
@@ -95,14 +101,16 @@ class SaleAdmin(admin.ModelAdmin):
     )
     search_fields = (
         "invoice_number",
+        "chalan_number",
         "client_sale_uuid",
         "customer__name",
         "customer__phone",
+        "outlet__name",
         "cashier__user__username",
         "notes",
     )
     date_hierarchy = "sold_at"
-    autocomplete_fields = ("branch", "shift", "customer", "cashier")
+    autocomplete_fields = ("branch", "shift", "customer", "outlet", "cashier")
     readonly_fields = ("id", "created_at", "updated_at")
     inlines = [SaleItemInline, SalePaymentInline]
 
@@ -135,3 +143,29 @@ class SaleReturnAdmin(admin.ModelAdmin):
     autocomplete_fields = ("original_sale", "branch", "processed_by")
     readonly_fields = ("id", "created_at", "updated_at")
     inlines = [SaleReturnItemInline]
+
+
+@admin.register(CustomerPayment)
+class CustomerPaymentAdmin(admin.ModelAdmin):
+    list_display = (
+        "receipt_number",
+        "customer",
+        "sale",
+        "amount",
+        "method",
+        "reference_no",
+        "payment_date",
+        "received_by",
+    )
+    list_filter = ("method", "payment_date")
+    search_fields = (
+        "receipt_number",
+        "customer__name",
+        "customer__phone",
+        "sale__invoice_number",
+        "reference_no",
+        "notes",
+    )
+    date_hierarchy = "payment_date"
+    autocomplete_fields = ("customer", "sale", "received_by")
+    readonly_fields = ("id", "created_at", "updated_at")

@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 from catalog.models import Category, Product, ProductVariant, UnitOfMeasure
 from core.models import Branch, BusinessSetting
 from inventory.models import BranchStock
-from parties.models import Customer, CustomerGroup, Vendor, VendorGroup
+from parties.models import Customer, CustomerGroup, CustomerOutlet, Vendor, VendorGroup
 from transactions.models import Purchase
 from transactions.services import complete_sale, process_sale_return, receive_purchase
 
@@ -186,7 +186,7 @@ class AccountingAndReportsTest(TestCase):
         # Run a second time — must not duplicate records or double-add stock
         call_command("seed_pos_data", verbosity=0)
         self.assertEqual(BusinessSetting.objects.count(), 1)
-        self.assertEqual(Branch.objects.filter(code__in=["WH-01", "BR-01"]).count(), 2)
+        self.assertEqual(Branch.objects.filter(code="WH-01", branch_type=Branch.BranchType.WAREHOUSE).count(), 1)
         self.assertEqual(Account.objects.count(), 10)
         self.assertEqual(UnitOfMeasure.objects.filter(short_code__in=["PCS", "PAIR", "DOZ", "BOX"]).count(), 4)
         self.assertEqual(Category.objects.filter(slug__in=["socks", "underwear", "vests"]).count(), 3)
@@ -194,7 +194,8 @@ class AccountingAndReportsTest(TestCase):
         self.assertEqual(ProductVariant.objects.count(), first_variant_count)
         self.assertEqual(BranchStock.objects.count(), first_stock_count)
         self.assertEqual(CustomerGroup.objects.filter(name__in=["Walk-in", "Wholesale"]).count(), 2)
-        self.assertGreaterEqual(Customer.objects.count(), 2)
+        self.assertEqual(Customer.objects.filter(name__in=["Shwapno", "Meena Bazar", "Arogga"]).count(), 3)
+        self.assertGreaterEqual(CustomerOutlet.objects.count(), 8)
         self.assertGreaterEqual(VendorGroup.objects.count(), 1)
         self.assertGreaterEqual(Vendor.objects.count(), 1)
 

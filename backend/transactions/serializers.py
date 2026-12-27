@@ -4,11 +4,12 @@ from django.db import transaction
 from rest_framework import serializers
 
 from catalog.models import ProductVariant
-from core.models import Branch
-from parties.models import Customer
+from core.models import Branch, get_default_warehouse
+from parties.models import Customer, CustomerOutlet
 
 from .models import (
     CashRegisterShift,
+    CustomerPayment,
     Purchase,
     PurchaseItem,
     Sale,
@@ -115,6 +116,11 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
 
 class PurchaseSerializer(serializers.ModelSerializer):
     purchase_number = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all(),
+        required=False,
+        allow_null=True,
+    )
     branch_code = serializers.CharField(source="branch.code", read_only=True)
     vendor_name = serializers.CharField(source="vendor.name", read_only=True)
     created_by_username = serializers.CharField(
@@ -173,6 +179,11 @@ class PurchaseSerializer(serializers.ModelSerializer):
                 )
 
         if self.instance is None:
+            if not attrs.get("branch"):
+                default_wh = get_default_warehouse()
+                if default_wh is None:
+                    raise serializers.ValidationError({"branch": "No default warehouse configured."})
+                attrs["branch"] = default_wh
             if not attrs.get("items"):
                 raise serializers.ValidationError({"items": "At least one purchase item is required."})
         elif self.instance.status != Purchase.Status.DRAFT:
@@ -311,6 +322,8 @@ class SaleSerializer(serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True, default=None)
     customer_phone = serializers.CharField(source="customer.phone", read_only=True, default=None)
+    outlet_name = serializers.CharField(source="outlet.name", read_only=True, default=None)
+    outlet_code = serializers.CharField(source="outlet.outlet_code", read_only=True, default=None)
     cashier_username = serializers.CharField(
         source="cashier.user.username",
         read_only=True,
@@ -325,6 +338,7 @@ class SaleSerializer(serializers.ModelSerializer):
             "id",
             "client_sale_uuid",
             "invoice_number",
+            "chalan_number",
             "branch",
             "branch_code",
             "branch_name",
@@ -332,6 +346,9 @@ class SaleSerializer(serializers.ModelSerializer):
             "customer",
             "customer_name",
             "customer_phone",
+            "outlet",
+            "outlet_name",
+            "outlet_code",
             "cashier",
             "cashier_username",
             "sale_type",
@@ -340,8 +357,13 @@ class SaleSerializer(serializers.ModelSerializer):
             "vat_amount",
             "total_amount",
             "paid_amount",
+            "due_amount",
             "change_amount",
             "status",
+            "delivery_status",
+            "delivery_address",
+            "delivered_by",
+            "vehicle_no",
             "is_offline_synced",
             "has_stock_discrepancy",
             "sold_at",
@@ -389,7 +411,11 @@ class SalePaymentInputSerializer(serializers.Serializer):
 
 class SaleCreateSerializer(serializers.Serializer):
     client_sale_uuid = serializers.UUIDField(required=False, allow_null=True)
-    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all())
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all(),
+        required=False,
+        allow_null=True,
+    )
     shift = serializers.PrimaryKeyRelatedField(
         queryset=CashRegisterShift.objects.all(),
         required=False,
@@ -397,6 +423,11 @@ class SaleCreateSerializer(serializers.Serializer):
     )
     customer = serializers.PrimaryKeyRelatedField(
         queryset=Customer.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    outlet = serializers.PrimaryKeyRelatedField(
+        queryset=CustomerOutlet.objects.all(),
         required=False,
         allow_null=True,
     )
@@ -414,6 +445,13 @@ class SaleCreateSerializer(serializers.Serializer):
         choices=[Sale.Status.COMPLETED, Sale.Status.HOLD],
         default=Sale.Status.COMPLETED,
     )
+    delivery_status = serializers.ChoiceField(
+        choices=Sale.DeliveryStatus.choices,
+        required=False,
+    )
+    delivery_address = serializers.CharField(required=False, allow_blank=True, default="")
+    delivered_by = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+    vehicle_no = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
     is_offline_synced = serializers.BooleanField(default=False)
     sold_at = serializers.DateTimeField(required=False)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
@@ -424,6 +462,16 @@ class SaleCreateSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError("At least one sale item is required.")
         return value
+
+
+class SaleDeliveryUpdateSerializer(serializers.Serializer):
+    delivery_status = serializers.ChoiceField(
+        choices=Sale.DeliveryStatus.choices,
+        required=False,
+    )
+    delivered_by = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    vehicle_no = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    delivery_address = serializers.CharField(required=False, allow_blank=True)
 
 
 class SaleBatchSyncSerializer(serializers.Serializer):
@@ -534,3 +582,66 @@ class SaleReturnCreateSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError("At least one return item is required.")
         return value
+
+
+# ---------------------------------------------------------------------------
+# B2B Customer Payment Collection
+# ---------------------------------------------------------------------------
+
+
+class CustomerPaymentSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    customer_phone = serializers.CharField(source="customer.phone", read_only=True)
+    sale_invoice_number = serializers.CharField(
+        source="sale.invoice_number",
+        read_only=True,
+        default=None,
+    )
+    received_by_username = serializers.CharField(
+        source="received_by.username",
+        read_only=True,
+        default=None,
+    )
+
+    class Meta:
+        model = CustomerPayment
+        fields = (
+            "id",
+            "receipt_number",
+            "customer",
+            "customer_name",
+            "customer_phone",
+            "sale",
+            "sale_invoice_number",
+            "amount",
+            "method",
+            "reference_no",
+            "payment_date",
+            "notes",
+            "received_by",
+            "received_by_username",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class CustomerPaymentCreateSerializer(serializers.Serializer):
+    customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all())
+    sale = serializers.PrimaryKeyRelatedField(
+        queryset=Sale.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+    )
+    method = serializers.ChoiceField(
+        choices=CustomerPayment.Method.choices,
+        default=CustomerPayment.Method.CASH,
+    )
+    reference_no = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    payment_date = serializers.DateField(required=False)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")

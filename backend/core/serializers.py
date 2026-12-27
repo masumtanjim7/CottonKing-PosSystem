@@ -290,6 +290,7 @@ class AttendanceSerializer(serializers.ModelSerializer):
             "branch",
             "branch_detail",
             "date",
+            "status",
             "check_in",
             "check_out",
             "notes",
@@ -300,6 +301,71 @@ class AttendanceSerializer(serializers.ModelSerializer):
 
     def get_staff_name(self, obj) -> str:
         return obj.staff.user.get_full_name() or obj.staff.user.username
+
+
+class AttendanceBulkItemSerializer(serializers.Serializer):
+    staff = serializers.PrimaryKeyRelatedField(queryset=StaffProfile.objects.all())
+    status = serializers.ChoiceField(choices=Attendance.Status.choices)
+    check_in = serializers.DateTimeField(required=False, allow_null=True)
+    check_out = serializers.DateTimeField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class AttendanceBulkMarkSerializer(serializers.Serializer):
+    date = serializers.DateField(required=False)
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        required=False,
+        allow_null=True,
+    )
+    entries = AttendanceBulkItemSerializer(many=True)
+
+    def validate_entries(self, value):
+        if not value:
+            raise serializers.ValidationError("At least one attendance entry is required.")
+        return value
+
+
+class AttendanceBulkMarkResponseSerializer(serializers.Serializer):
+    date = serializers.DateField()
+    updated_count = serializers.IntegerField()
+    records = AttendanceSerializer(many=True)
+
+
+class AttendanceDayCellSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    status = serializers.ChoiceField(choices=Attendance.Status.choices)
+    check_in = serializers.DateTimeField(allow_null=True)
+    check_out = serializers.DateTimeField(allow_null=True)
+    notes = serializers.CharField()
+
+
+class AttendanceMonthSummarySerializer(serializers.Serializer):
+    present = serializers.IntegerField()
+    absent = serializers.IntegerField()
+    late = serializers.IntegerField()
+    half_day = serializers.IntegerField()
+    leave = serializers.IntegerField()
+
+
+class AttendanceSheetEmployeeRowSerializer(serializers.Serializer):
+    staff_id = serializers.UUIDField()
+    staff_name = serializers.CharField()
+    username = serializers.CharField()
+    employee_code = serializers.CharField(allow_null=True)
+    role = serializers.CharField()
+    branch_code = serializers.CharField(allow_null=True)
+    days = serializers.DictField(child=AttendanceDayCellSerializer())
+    summary = AttendanceMonthSummarySerializer()
+
+
+class AttendanceSheetResponseSerializer(serializers.Serializer):
+    month = serializers.CharField()
+    year = serializers.IntegerField()
+    month_number = serializers.IntegerField()
+    days_in_month = serializers.IntegerField()
+    dates = serializers.ListField(child=serializers.CharField())
+    employees = AttendanceSheetEmployeeRowSerializer(many=True)
 
 
 class AttendanceCheckInSerializer(serializers.Serializer):

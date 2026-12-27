@@ -1,5 +1,10 @@
+import calendar
+from datetime import date as dt_date
+
+from django.db import transaction
 from django.utils import timezone
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -8,17 +13,20 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from .models import Attendance, Branch, BusinessSetting, StaffProfile
+from .models import Attendance, Branch, BusinessSetting, StaffProfile, get_default_warehouse
 from .permissions import (
     IsAdminOrReadOnly,
     IsAdminOrSuperAdmin,
+    IsSuperAdmin,
     get_or_create_staff_profile,
-    is_admin_or_superadmin,
 )
 from .serializers import (
+    AttendanceBulkMarkResponseSerializer,
+    AttendanceBulkMarkSerializer,
     AttendanceCheckInSerializer,
     AttendanceCheckOutSerializer,
     AttendanceSerializer,
+    AttendanceSheetResponseSerializer,
     BranchSerializer,
     BusinessSettingSerializer,
     CustomTokenObtainPairSerializer,
@@ -84,8 +92,8 @@ class StaffProfileViewSet(viewsets.ModelViewSet):
 @extend_schema(tags=["Attendance"])
 class AttendanceViewSet(viewsets.ModelViewSet):
     serializer_class = AttendanceSerializer
-    permission_classes = [IsAuthenticated]
-    filterset_fields = ["staff", "branch", "date"]
+    permission_classes = [IsSuperAdmin]
+    filterset_fields = ["staff", "branch", "date", "status"]
     search_fields = [
         "staff__user__username",
         "staff__employee_code",
@@ -93,28 +101,172 @@ class AttendanceViewSet(viewsets.ModelViewSet):
         "branch__name",
         "notes",
     ]
-    ordering_fields = ["date", "check_in", "check_out"]
+    ordering_fields = ["date", "check_in", "check_out", "status"]
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Attendance.objects.none()
+        return Attendance.objects.select_related("staff", "staff__user", "branch").all()
 
-        qs = Attendance.objects.select_related("staff", "staff__user", "branch")
-        user = self.request.user
-        if is_admin_or_superadmin(user):
-            return qs
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="month",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Month in YYYY-MM format (defaults to current month).",
+            )
+        ],
+        responses={200: AttendanceSheetResponseSerializer},
+    )
+    @action(detail=False, methods=["get"], url_path="sheet")
+    def sheet_action(self, request):
+        month_param = request.query_params.get("month")
+        today = timezone.localdate()
+        if month_param:
+            parts = month_param.strip().split("-")
+            if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+                return Response(
+                    {"detail": "Invalid month format. Expected YYYY-MM."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            year, month_num = int(parts[0]), int(parts[1])
+            if not (1 <= month_num <= 12):
+                return Response(
+                    {"detail": "Month must be between 01 and 12."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            year, month_num = today.year, today.month
 
-        profile = get_or_create_staff_profile(user)
-        if profile.role == StaffProfile.Role.ACCOUNTANT:
-            return qs
-        if profile.role == StaffProfile.Role.MANAGER and profile.branch_id:
-            return qs.filter(branch_id=profile.branch_id)
-        return qs.filter(staff=profile)
+        days_in_month = calendar.monthrange(year, month_num)[1]
+        month_str = f"{year:04d}-{month_num:02d}"
+        dates = [dt_date(year, month_num, d).isoformat() for d in range(1, days_in_month + 1)]
 
-    def get_permissions(self):
-        if self.action in ("list", "retrieve", "check_in", "check_out"):
-            return [IsAuthenticated()]
-        return [IsAdminOrSuperAdmin()]
+        active_staff = list(
+            StaffProfile.objects.select_related("user", "branch")
+            .filter(is_active=True)
+            .order_by("user__username")
+        )
+        month_records = (
+            Attendance.objects.filter(date__year=year, date__month=month_num)
+            .select_related("staff")
+        )
+
+        records_by_staff: dict = {}
+        for rec in month_records:
+            records_by_staff.setdefault(rec.staff_id, {})[rec.date.isoformat()] = {
+                "id": rec.id,
+                "status": rec.status,
+                "check_in": rec.check_in,
+                "check_out": rec.check_out,
+                "notes": rec.notes,
+            }
+
+        employees = []
+        for staff in active_staff:
+            days_map = records_by_staff.get(staff.id, {})
+            summary = {
+                "present": 0,
+                "absent": 0,
+                "late": 0,
+                "half_day": 0,
+                "leave": 0,
+            }
+            for cell in days_map.values():
+                st = cell["status"]
+                if st == Attendance.Status.PRESENT:
+                    summary["present"] += 1
+                elif st == Attendance.Status.ABSENT:
+                    summary["absent"] += 1
+                elif st == Attendance.Status.LATE:
+                    summary["late"] += 1
+                elif st == Attendance.Status.HALF_DAY:
+                    summary["half_day"] += 1
+                elif st == Attendance.Status.LEAVE:
+                    summary["leave"] += 1
+
+            employees.append(
+                {
+                    "staff_id": staff.id,
+                    "staff_name": staff.user.get_full_name() or staff.user.username,
+                    "username": staff.user.username,
+                    "employee_code": staff.employee_code,
+                    "role": staff.role,
+                    "branch_code": staff.branch.code if staff.branch_id else None,
+                    "days": days_map,
+                    "summary": summary,
+                }
+            )
+
+        return Response(
+            {
+                "month": month_str,
+                "year": year,
+                "month_number": month_num,
+                "days_in_month": days_in_month,
+                "dates": dates,
+                "employees": employees,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        request=AttendanceBulkMarkSerializer,
+        responses={200: AttendanceBulkMarkResponseSerializer},
+    )
+    @action(detail=False, methods=["post"], url_path="bulk-mark")
+    def bulk_mark_action(self, request):
+        serializer = AttendanceBulkMarkSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        target_date = data.get("date") or timezone.localdate()
+        override_branch = data.get("branch")
+        default_wh = get_default_warehouse()
+
+        updated_records = []
+        with transaction.atomic():
+            for entry in data["entries"]:
+                staff = entry["staff"]
+                att_status = entry["status"]
+                branch = override_branch or staff.branch or default_wh
+
+                defaults = {
+                    "branch": branch,
+                    "status": att_status,
+                    "notes": entry.get("notes", ""),
+                }
+                if "check_in" in entry:
+                    defaults["check_in"] = entry["check_in"]
+                elif att_status in (Attendance.Status.ABSENT, Attendance.Status.LEAVE):
+                    defaults["check_in"] = None
+
+                if "check_out" in entry:
+                    defaults["check_out"] = entry["check_out"]
+                elif att_status in (Attendance.Status.ABSENT, Attendance.Status.LEAVE):
+                    defaults["check_out"] = None
+
+                record, _ = Attendance.objects.update_or_create(
+                    staff=staff,
+                    date=target_date,
+                    defaults=defaults,
+                )
+                updated_records.append(record)
+
+        refreshed = Attendance.objects.select_related(
+            "staff", "staff__user", "branch"
+        ).filter(id__in=[r.id for r in updated_records])
+
+        return Response(
+            {
+                "date": target_date,
+                "updated_count": len(updated_records),
+                "records": AttendanceSerializer(refreshed, many=True).data,
+            },
+            status=status.HTTP_200_OK,
+        )
 
     @extend_schema(
         request=AttendanceCheckInSerializer,
@@ -126,31 +278,31 @@ class AttendanceViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
 
         profile = get_or_create_staff_profile(request.user)
-        branch = serializer.validated_data.get("branch") or profile.branch
+        branch = serializer.validated_data.get("branch") or profile.branch or get_default_warehouse()
         if branch is None:
             return Response(
-                {"detail": "Branch is required because no default branch is assigned to your profile."},
+                {"detail": "Branch is required because no default warehouse is configured."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         today = timezone.localdate()
-        open_record = Attendance.objects.filter(
-            staff=profile,
-            date=today,
-            check_out__isnull=True,
-        ).first()
-        if open_record is not None:
+        existing = Attendance.objects.filter(staff=profile, date=today).first()
+        if existing is not None and existing.check_in is not None and existing.check_out is None:
             return Response(
                 {"detail": "You already have an active check-in for today. Please check out first."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        attendance = Attendance.objects.create(
+        attendance, _ = Attendance.objects.update_or_create(
             staff=profile,
-            branch=branch,
             date=today,
-            check_in=timezone.now(),
-            notes=serializer.validated_data.get("notes", ""),
+            defaults={
+                "branch": branch,
+                "status": Attendance.Status.PRESENT,
+                "check_in": timezone.now(),
+                "check_out": None,
+                "notes": serializer.validated_data.get("notes", ""),
+            },
         )
         return Response(
             AttendanceSerializer(attendance).data,
@@ -169,7 +321,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
         profile = get_or_create_staff_profile(request.user)
         open_record = (
             Attendance.objects.select_related("staff", "staff__user", "branch")
-            .filter(staff=profile, check_out__isnull=True)
+            .filter(staff=profile, check_in__isnull=False, check_out__isnull=True)
             .order_by("-date", "-check_in")
             .first()
         )

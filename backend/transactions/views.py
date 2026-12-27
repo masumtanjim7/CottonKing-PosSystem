@@ -5,6 +5,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from core.models import get_default_warehouse
 from core.permissions import (
     IsManagerOrAdmin,
     IsManagerOrAdminOrReadOnly,
@@ -12,13 +13,16 @@ from core.permissions import (
     is_manager_or_admin,
 )
 
-from .models import CashRegisterShift, Purchase, Sale, SaleReturn
+from .models import CashRegisterShift, CustomerPayment, Purchase, Sale, SaleReturn
 from .serializers import (
     CashRegisterShiftSerializer,
+    CustomerPaymentCreateSerializer,
+    CustomerPaymentSerializer,
     PurchaseSerializer,
     SaleBatchSyncResponseSerializer,
     SaleBatchSyncSerializer,
     SaleCreateSerializer,
+    SaleDeliveryUpdateSerializer,
     SaleReturnCreateSerializer,
     SaleReturnSerializer,
     SaleSerializer,
@@ -32,6 +36,7 @@ from .services import (
     open_shift,
     process_sale_return,
     receive_purchase,
+    record_customer_payment,
     void_sale,
 )
 
@@ -55,10 +60,14 @@ class CashRegisterShiftViewSet(viewsets.ReadOnlyModelViewSet):
         serializer.is_valid(raise_exception=True)
 
         profile = get_or_create_staff_profile(request.user)
-        branch = serializer.validated_data.get("branch") or profile.branch
+        branch = (
+            serializer.validated_data.get("branch")
+            or profile.branch
+            or get_default_warehouse()
+        )
         if branch is None:
             return Response(
-                {"detail": "Branch is required because no default branch is assigned to your profile."},
+                {"detail": "Branch is required because no default warehouse is configured."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -154,7 +163,7 @@ class SaleViewSet(
     viewsets.GenericViewSet,
 ):
     queryset = (
-        Sale.objects.select_related("branch", "shift", "customer", "cashier__user")
+        Sale.objects.select_related("branch", "shift", "customer", "outlet", "cashier__user")
         .prefetch_related("items__variant__product", "payments")
         .all()
     )
@@ -164,16 +173,20 @@ class SaleViewSet(
         "branch",
         "shift",
         "customer",
+        "outlet",
         "cashier",
         "sale_type",
         "status",
+        "delivery_status",
         "is_offline_synced",
         "has_stock_discrepancy",
     ]
     search_fields = [
         "invoice_number",
+        "chalan_number",
         "customer__name",
         "customer__phone",
+        "outlet__name",
         "cashier__user__username",
         "notes",
     ]
@@ -257,6 +270,26 @@ class SaleViewSet(
 
         return Response(SaleSerializer(voided).data, status=status.HTTP_200_OK)
 
+    @extend_schema(request=SaleDeliveryUpdateSerializer, responses={200: SaleSerializer})
+    @action(detail=True, methods=["patch"], url_path="delivery")
+    def delivery_action(self, request, pk=None):
+        sale = self.get_object()
+        serializer = SaleDeliveryUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        updated_fields = []
+        for field in ("delivery_status", "delivered_by", "vehicle_no", "delivery_address"):
+            if field in data:
+                setattr(sale, field, data[field])
+                updated_fields.append(field)
+
+        if updated_fields:
+            updated_fields.append("updated_at")
+            sale.save(update_fields=updated_fields)
+
+        return Response(SaleSerializer(sale).data, status=status.HTTP_200_OK)
+
 
 @extend_schema(tags=["Returns"])
 class SaleReturnViewSet(
@@ -295,5 +328,47 @@ class SaleReturnViewSet(
 
         return Response(
             SaleReturnSerializer(sale_return).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+@extend_schema(tags=["Customer Payments"])
+class CustomerPaymentViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    queryset = CustomerPayment.objects.select_related(
+        "customer",
+        "sale",
+        "received_by",
+    ).all()
+    serializer_class = CustomerPaymentSerializer
+    permission_classes = [IsAuthenticated]
+    filterset_fields = ["customer", "sale", "method", "payment_date"]
+    search_fields = [
+        "receipt_number",
+        "customer__name",
+        "customer__phone",
+        "sale__invoice_number",
+        "reference_no",
+        "notes",
+    ]
+    ordering_fields = ["payment_date", "amount", "created_at"]
+
+    @extend_schema(
+        request=CustomerPaymentCreateSerializer,
+        responses={201: CustomerPaymentSerializer},
+    )
+    def create(self, request, *args, **kwargs):
+        serializer = CustomerPaymentCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            payment = record_customer_payment(serializer.validated_data, request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            CustomerPaymentSerializer(payment).data,
             status=status.HTTP_201_CREATED,
         )

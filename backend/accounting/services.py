@@ -385,3 +385,52 @@ def post_return_entry(sale_return, user) -> JournalEntry | None:
         description=f"Auto-posted return {sale_return.return_number} for {sale_return.original_sale.invoice_number}",
         created_by=user,
     )
+
+
+@transaction.atomic
+def post_customer_payment_entry(payment, user) -> JournalEntry | None:
+    """
+    Auto-post a B2B CustomerPayment (due / installment collection) to the General Ledger:
+      - Debit Cash in Hand (1000) for CASH, or Bank & Mobile Banking (1010) for BANK_TRANSFER/CHEQUE/BKASH/NAGAD/CARD
+      - Credit Accounts Receivable (1100)
+    """
+    amount = _q(payment.amount)
+    if amount <= Decimal("0.00"):
+        return None
+
+    existing = JournalEntry.objects.filter(
+        reference_type="CUSTOMER_PAYMENT",
+        reference_id=payment.receipt_number,
+    ).first()
+    if existing is not None:
+        return existing
+
+    accounts = ensure_default_accounts()
+    debit_account = accounts["1000"] if payment.method == "CASH" else accounts["1010"]
+
+    from core.models import get_default_warehouse
+
+    branch = payment.sale.branch if payment.sale_id else get_default_warehouse()
+
+    lines = [
+        {
+            "account": debit_account,
+            "debit": amount,
+            "notes": f"{payment.method} received from {payment.customer.name} ({payment.receipt_number})",
+        },
+        {
+            "account": accounts["1100"],
+            "credit": amount,
+            "notes": f"Receivable collection {payment.receipt_number}",
+        },
+    ]
+
+    return create_balanced_entry(
+        lines=lines,
+        date=payment.payment_date or timezone.localdate(),
+        branch=branch,
+        reference_type="CUSTOMER_PAYMENT",
+        reference_id=payment.receipt_number,
+        description=f"Customer payment {payment.receipt_number} from {payment.customer.name}",
+        created_by=user,
+    )

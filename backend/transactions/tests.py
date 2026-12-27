@@ -6,12 +6,13 @@ from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from accounting.models import JournalEntry
 from catalog.models import Category, Product, ProductVariant, UnitOfMeasure
 from core.models import Branch, StaffProfile
 from inventory.models import BranchStock, StockMovement
-from parties.models import Customer, Vendor
+from parties.models import Customer, CustomerOutlet, Vendor
 
-from .models import CashRegisterShift, Purchase, Sale, SaleReturn
+from .models import CashRegisterShift, CustomerPayment, Purchase, Sale, SaleReturn
 
 User = get_user_model()
 
@@ -271,6 +272,7 @@ class TransactionsAPITest(TestCase):
         expected = [
             "/api/v1/parties/customer-groups/",
             "/api/v1/parties/customers/",
+            "/api/v1/parties/customer-outlets/",
             "/api/v1/parties/vendor-groups/",
             "/api/v1/parties/vendors/",
             "/api/v1/transactions/shifts/",
@@ -281,7 +283,115 @@ class TransactionsAPITest(TestCase):
             "/api/v1/transactions/sales/",
             "/api/v1/transactions/sales/sync/",
             "/api/v1/transactions/sales/{id}/void/",
+            "/api/v1/transactions/sales/{id}/delivery/",
             "/api/v1/transactions/returns/",
+            "/api/v1/transactions/customer-payments/",
         ]
         for path in expected:
             self.assertIn(path, paths)
+
+    def test_b2b_wholesale_chalan_delivery_and_customer_payment_collection(self):
+        self.client.force_authenticate(user=self.admin)
+
+        # Create a primary warehouse so default warehouse fallback works when branch is omitted
+        warehouse = Branch.objects.create(
+            name="CottonKing Main Warehouse",
+            code="WH-01",
+            branch_type=Branch.BranchType.WAREHOUSE,
+        )
+        # Seed warehouse stock without explicitly passing branch -> defaults to WH-01
+        adj = self.client.post(
+            "/api/v1/inventory/adjust/",
+            {
+                "variant": str(self.variant.id),
+                "quantity_change": 50,
+                "movement_type": "PURCHASE_IN",
+            },
+            format="json",
+        )
+        self.assertEqual(adj.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(adj.data["branch_code"], "WH-01")
+
+        # Create B2B customer outlet
+        outlet = CustomerOutlet.objects.create(
+            customer=self.customer,
+            name="Shwapno Mirpur 10",
+            outlet_code="SHW-MRP10",
+            address="Mirpur 10 Circle, Dhaka",
+        )
+
+        # Create wholesale B2B sale without passing branch (auto-defaults to WH-01)
+        # 5 units @ wholesale 400 = 2000 + 5% VAT (100) = 2100; paid 600 bank -> due 1500
+        sale_resp = self.client.post(
+            "/api/v1/transactions/sales/",
+            {
+                "customer": str(self.customer.id),
+                "outlet": str(outlet.id),
+                "sale_type": "WHOLESALE",
+                "items": [{"variant": str(self.variant.id), "quantity": 5}],
+                "payments": [{"method": "BANK_TRANSFER", "amount": "600.00", "reference_no": "EFT-01"}],
+            },
+            format="json",
+        )
+        self.assertEqual(sale_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(sale_resp.data["branch"], warehouse.id)
+        self.assertTrue(sale_resp.data["chalan_number"].startswith("CH-"))
+        self.assertEqual(sale_resp.data["delivery_status"], Sale.DeliveryStatus.PENDING)
+        self.assertEqual(sale_resp.data["delivery_address"], "Mirpur 10 Circle, Dhaka")
+        self.assertEqual(sale_resp.data["due_amount"], "1500.00")
+
+        # Customer credit_balance incremented automatically by due_amount
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.credit_balance, Decimal("1500.00"))
+
+        # Update delivery status via PATCH /sales/{id}/delivery/
+        deliv_resp = self.client.patch(
+            f"/api/v1/transactions/sales/{sale_resp.data['id']}/delivery/",
+            {
+                "delivery_status": "DISPATCHED",
+                "delivered_by": "Kamal Hossain",
+                "vehicle_no": "DM-TA-11-4520",
+            },
+            format="json",
+        )
+        self.assertEqual(deliv_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(deliv_resp.data["delivery_status"], "DISPATCHED")
+        self.assertEqual(deliv_resp.data["delivered_by"], "Kamal Hossain")
+        self.assertEqual(deliv_resp.data["vehicle_no"], "DM-TA-11-4520")
+
+        # Collect 1000 installment via /customer-payments/
+        pay_resp = self.client.post(
+            "/api/v1/transactions/customer-payments/",
+            {
+                "customer": str(self.customer.id),
+                "sale": sale_resp.data["id"],
+                "amount": "1000.00",
+                "method": "BANK_TRANSFER",
+                "reference_no": "BEFTN-7788",
+                "notes": "Partial settlement",
+            },
+            format="json",
+        )
+        self.assertEqual(pay_resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(pay_resp.data["receipt_number"].startswith("PAY-"))
+        self.assertEqual(CustomerPayment.objects.count(), 1)
+
+        # Customer credit_balance reduced 1500 -> 500; sale paid 600 -> 1600, due 1500 -> 500
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.credit_balance, Decimal("500.00"))
+        sale_obj = Sale.objects.get(pk=sale_resp.data["id"])
+        self.assertEqual(sale_obj.paid_amount, Decimal("1600.00"))
+        self.assertEqual(sale_obj.due_amount, Decimal("500.00"))
+
+        # Balanced Journal Entry auto-posted (Debit 1010 Bank, Credit 1100 Accounts Receivable)
+        je = JournalEntry.objects.get(
+            reference_type="CUSTOMER_PAYMENT",
+            reference_id=pay_resp.data["receipt_number"],
+        )
+        self.assertEqual(je.lines.count(), 2)
+        debit_line = je.lines.get(debit__gt=0)
+        credit_line = je.lines.get(credit__gt=0)
+        self.assertEqual(debit_line.account.code, "1010")
+        self.assertEqual(debit_line.debit, Decimal("1000.00"))
+        self.assertEqual(credit_line.account.code, "1100")
+        self.assertEqual(credit_line.credit, Decimal("1000.00"))

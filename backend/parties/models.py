@@ -50,6 +50,28 @@ class Customer(TimeStampedModel):
         return f"{self.name} ({self.phone})"
 
 
+class CustomerOutlet(TimeStampedModel):
+    """Showroom, store, or delivery outlet belonging to a B2B/wholesale customer."""
+
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.CASCADE,
+        related_name="outlets",
+    )
+    name = models.CharField(max_length=150)
+    outlet_code = models.CharField(max_length=40, blank=True)
+    contact_person = models.CharField(max_length=120, blank=True)
+    phone = models.CharField(max_length=30, blank=True)
+    address = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["customer__name", "name"]
+
+    def __str__(self) -> str:
+        return f"{self.customer.name} — {self.name}"
+
+
 class VendorGroup(TimeStampedModel):
     name = models.CharField(max_length=120, unique=True)
     is_active = models.BooleanField(default=True)

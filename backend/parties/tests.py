@@ -68,3 +68,36 @@ class PartiesAPITest(TestCase):
         )
         self.assertEqual(vendor_resp.status_code, status.HTTP_201_CREATED)
         self.assertEqual(vendor_resp.data["group_name"], "Textile Mills")
+
+    def test_customer_outlets_crud_and_nesting(self):
+        self.client.force_authenticate(user=self.admin)
+        cust = self.client.post(
+            "/api/v1/parties/customers/",
+            {"name": "Shwapno", "phone": "+8801711999888", "group": str(self.vip_group.id)},
+            format="json",
+        ).data
+
+        outlet_resp = self.client.post(
+            "/api/v1/parties/customer-outlets/",
+            {
+                "customer": cust["id"],
+                "name": "Shwapno Mirpur 10",
+                "outlet_code": "SHW-MRP10",
+                "contact_person": "Kamrul",
+                "phone": "+8801711999889",
+                "address": "Mirpur 10, Dhaka",
+            },
+            format="json",
+        )
+        self.assertEqual(outlet_resp.status_code, status.HTTP_201_CREATED)
+
+        # Nested inside CustomerSerializer
+        cust_detail = self.client.get(f"/api/v1/parties/customers/{cust['id']}/")
+        self.assertEqual(cust_detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(cust_detail.data["outlets"]), 1)
+        self.assertEqual(cust_detail.data["outlets"][0]["name"], "Shwapno Mirpur 10")
+
+        # Filterable by customer
+        filtered = self.client.get(f"/api/v1/parties/customer-outlets/?customer={cust['id']}")
+        self.assertEqual(filtered.status_code, status.HTTP_200_OK)
+        self.assertEqual(filtered.data["count"], 1)

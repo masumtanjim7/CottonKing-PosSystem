@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Customer, CustomerGroup, Vendor, VendorGroup
+from .models import Customer, CustomerGroup, CustomerOutlet, Vendor, VendorGroup
 
 
 @admin.register(CustomerGroup)
@@ -9,6 +9,12 @@ class CustomerGroupAdmin(admin.ModelAdmin):
     list_filter = ("is_active",)
     search_fields = ("name",)
     readonly_fields = ("id", "created_at", "updated_at")
+
+
+class CustomerOutletInline(admin.TabularInline):
+    model = CustomerOutlet
+    extra = 1
+    fields = ("name", "outlet_code", "contact_person", "phone", "address", "is_active")
 
 
 @admin.register(Customer)
@@ -26,6 +32,24 @@ class CustomerAdmin(admin.ModelAdmin):
     list_filter = ("group", "is_active")
     search_fields = ("name", "phone", "email", "address")
     autocomplete_fields = ("group",)
+    readonly_fields = ("id", "created_at", "updated_at")
+    inlines = [CustomerOutletInline]
+
+
+@admin.register(CustomerOutlet)
+class CustomerOutletAdmin(admin.ModelAdmin):
+    list_display = (
+        "name",
+        "customer",
+        "outlet_code",
+        "contact_person",
+        "phone",
+        "is_active",
+        "created_at",
+    )
+    list_filter = ("customer", "is_active")
+    search_fields = ("name", "outlet_code", "contact_person", "phone", "address", "customer__name")
+    autocomplete_fields = ("customer",)
     readonly_fields = ("id", "created_at", "updated_at")
 
 

@@ -6,10 +6,12 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from accounting.services import (
+    post_customer_payment_entry,
     post_purchase_entry,
     post_return_entry,
     post_sale_entry,
 )
+from core.models import get_default_warehouse
 from core.permissions import get_or_create_staff_profile
 from inventory.models import StockMovement
 from inventory.services import adjust_stock
@@ -17,6 +19,7 @@ from parties.models import Customer, Vendor
 
 from .models import (
     CashRegisterShift,
+    CustomerPayment,
     Purchase,
     Sale,
     SaleItem,
@@ -49,6 +52,40 @@ def generate_invoice_number(sold_at=None) -> str:
     return f"{prefix}{next_seq:04d}"
 
 
+def generate_chalan_number(sold_at=None) -> str:
+    local_dt = timezone.localtime(sold_at or timezone.now())
+    prefix = f"CH-{local_dt.strftime('%Y%m%d')}-"
+    last_chalan = (
+        Sale.objects.filter(chalan_number__startswith=prefix)
+        .order_by("-chalan_number")
+        .values_list("chalan_number", flat=True)
+        .first()
+    )
+    next_seq = 1
+    if last_chalan:
+        suffix = last_chalan[len(prefix):]
+        if suffix.isdigit():
+            next_seq = int(suffix) + 1
+    return f"{prefix}{next_seq:04d}"
+
+
+def generate_payment_receipt_number(payment_date=None) -> str:
+    dt = payment_date or timezone.localdate()
+    prefix = f"PAY-{dt.strftime('%Y%m%d')}-"
+    last_receipt = (
+        CustomerPayment.objects.filter(receipt_number__startswith=prefix)
+        .order_by("-receipt_number")
+        .values_list("receipt_number", flat=True)
+        .first()
+    )
+    next_seq = 1
+    if last_receipt:
+        suffix = last_receipt[len(prefix):]
+        if suffix.isdigit():
+            next_seq = int(suffix) + 1
+    return f"{prefix}{next_seq:04d}"
+
+
 @transaction.atomic
 def open_shift(
     branch,
@@ -56,6 +93,10 @@ def open_shift(
     opening_cash: Decimal = Decimal("0.00"),
     notes: str = "",
 ) -> CashRegisterShift:
+    resolved_branch = branch or get_default_warehouse()
+    if resolved_branch is None:
+        raise ValueError("No default warehouse configured for cash register shift.")
+
     cashier = get_or_create_staff_profile(user)
     if CashRegisterShift.objects.filter(
         cashier=cashier,
@@ -65,7 +106,7 @@ def open_shift(
 
     opening = _q(opening_cash)
     return CashRegisterShift.objects.create(
-        branch=branch,
+        branch=resolved_branch,
         cashier=cashier,
         opening_cash=opening,
         expected_cash=opening,
@@ -190,7 +231,7 @@ def complete_sale(validated_data: dict, user) -> Sale:
     client_sale_uuid = validated_data.get("client_sale_uuid")
     if client_sale_uuid is not None:
         existing = (
-            Sale.objects.select_related("branch", "shift", "customer", "cashier__user")
+            Sale.objects.select_related("branch", "shift", "customer", "outlet", "cashier__user")
             .prefetch_related("items__variant__product", "payments")
             .filter(client_sale_uuid=client_sale_uuid)
             .first()
@@ -203,9 +244,19 @@ def complete_sale(validated_data: dict, user) -> Sale:
         raise ValueError("A sale must contain at least one item.")
 
     payments_data = validated_data.get("payments") or []
-    branch = validated_data["branch"]
+    branch = validated_data.get("branch") or get_default_warehouse()
+    if branch is None:
+        raise ValueError("No default warehouse configured for sale.")
+
     shift = validated_data.get("shift")
     customer = validated_data.get("customer")
+    outlet = validated_data.get("outlet")
+    if outlet is not None:
+        if customer is None:
+            customer = outlet.customer
+        elif outlet.customer_id != customer.id:
+            raise ValueError("Selected outlet does not belong to the selected customer.")
+
     cashier = validated_data.get("cashier") or get_or_create_staff_profile(user)
     sale_type = validated_data.get("sale_type", Sale.SaleType.RETAIL)
     sale_status = validated_data.get("status", Sale.Status.COMPLETED)
@@ -213,6 +264,18 @@ def complete_sale(validated_data: dict, user) -> Sale:
     sold_at = validated_data.get("sold_at") or timezone.now()
     notes = validated_data.get("notes", "")
     order_discount = _q(validated_data.get("discount_amount", Decimal("0.00")))
+
+    default_delivery_status = (
+        Sale.DeliveryStatus.PENDING
+        if sale_type == Sale.SaleType.WHOLESALE
+        else Sale.DeliveryStatus.DELIVERED
+    )
+    delivery_status = validated_data.get("delivery_status") or default_delivery_status
+    delivery_address = validated_data.get("delivery_address", "")
+    if not delivery_address and outlet is not None:
+        delivery_address = outlet.address or ""
+    delivered_by = validated_data.get("delivered_by", "")
+    vehicle_no = validated_data.get("vehicle_no", "")
 
     if shift is not None and shift.branch_id != branch.id:
         raise ValueError("Selected cash register shift does not belong to the sale branch.")
@@ -273,27 +336,24 @@ def complete_sale(validated_data: dict, user) -> Sale:
             Decimal("0.00"),
         )
     )
-    due_amount = _q(
-        sum(
-            (Decimal(p["amount"]) for p in payments_data if p["method"] == SalePayment.Method.DUE),
-            Decimal("0.00"),
-        )
-    )
-    amount_expected_now = max(Decimal("0.00"), total_amount - due_amount)
-    change_amount = _q(max(Decimal("0.00"), paid_amount - amount_expected_now))
+    due_amount = _q(max(Decimal("0.00"), total_amount - paid_amount))
+    change_amount = _q(max(Decimal("0.00"), paid_amount - total_amount))
 
-    # Create Sale with retry protection for concurrent invoice_number or duplicate client_sale_uuid
+    # Create Sale with retry protection for concurrent invoice/chalan numbers or duplicate client_sale_uuid
     sale = None
     for _ in range(5):
         invoice_number = validated_data.get("invoice_number") or generate_invoice_number(sold_at)
+        chalan_number = validated_data.get("chalan_number") or generate_chalan_number(sold_at)
         try:
             with transaction.atomic():
                 sale = Sale.objects.create(
                     client_sale_uuid=client_sale_uuid,
                     invoice_number=invoice_number,
+                    chalan_number=chalan_number,
                     branch=branch,
                     shift=shift,
                     customer=customer,
+                    outlet=outlet,
                     cashier=cashier,
                     sale_type=sale_type,
                     subtotal=subtotal,
@@ -301,8 +361,13 @@ def complete_sale(validated_data: dict, user) -> Sale:
                     vat_amount=total_vat,
                     total_amount=total_amount,
                     paid_amount=paid_amount,
+                    due_amount=due_amount,
                     change_amount=change_amount,
                     status=sale_status,
+                    delivery_status=delivery_status,
+                    delivery_address=delivery_address,
+                    delivered_by=delivered_by,
+                    vehicle_no=vehicle_no,
                     is_offline_synced=is_offline_synced,
                     has_stock_discrepancy=False,
                     sold_at=sold_at,
@@ -316,6 +381,8 @@ def complete_sale(validated_data: dict, user) -> Sale:
                     return existing
             if validated_data.get("invoice_number"):
                 raise ValueError(f"Invoice number {invoice_number} already exists.")
+            if validated_data.get("chalan_number"):
+                raise ValueError(f"Chalan number {chalan_number} already exists.")
 
     if sale is None:
         raise ValueError("Unable to generate a unique invoice number. Please retry.")
@@ -377,10 +444,85 @@ def complete_sale(validated_data: dict, user) -> Sale:
         post_sale_entry(sale, user)
 
     return (
-        Sale.objects.select_related("branch", "shift", "customer", "cashier__user")
+        Sale.objects.select_related("branch", "shift", "customer", "outlet", "cashier__user")
         .prefetch_related("items__variant__product", "payments")
         .get(pk=sale.pk)
     )
+
+
+@transaction.atomic
+def record_customer_payment(validated_data: dict, user) -> CustomerPayment:
+    """
+    Record a B2B due / installment payment atomically:
+      - Generates receipt_number (PAY-YYYYMMDD-XXXX)
+      - Reduces customer.credit_balance
+      - Updates linked sale.paid_amount & sale.due_amount if sale is provided
+      - Auto-posts a balanced Journal Entry (Debit Cash/Bank, Credit 1100 Accounts Receivable)
+    """
+    customer = validated_data["customer"]
+    sale = validated_data.get("sale")
+    amount = _q(validated_data["amount"])
+    method = validated_data.get("method", CustomerPayment.Method.CASH)
+    reference_no = validated_data.get("reference_no", "")
+    payment_date = validated_data.get("payment_date") or timezone.localdate()
+    notes = validated_data.get("notes", "")
+
+    if amount <= Decimal("0.00"):
+        raise ValueError("Payment amount must be greater than zero.")
+
+    locked_customer = Customer.objects.select_for_update().get(pk=customer.pk)
+
+    locked_sale = None
+    if sale is not None:
+        locked_sale = (
+            Sale.objects.select_for_update(of=("self",))
+            .select_related("branch")
+            .get(pk=sale.pk)
+        )
+        if locked_sale.customer_id and locked_sale.customer_id != locked_customer.id:
+            raise ValueError("Linked invoice does not belong to the selected customer.")
+
+    payment = None
+    for _ in range(5):
+        receipt_number = validated_data.get("receipt_number") or generate_payment_receipt_number(payment_date)
+        try:
+            with transaction.atomic():
+                payment = CustomerPayment.objects.create(
+                    receipt_number=receipt_number,
+                    customer=locked_customer,
+                    sale=locked_sale,
+                    amount=amount,
+                    method=method,
+                    reference_no=reference_no,
+                    payment_date=payment_date,
+                    notes=notes,
+                    received_by=user,
+                )
+            break
+        except IntegrityError:
+            if validated_data.get("receipt_number"):
+                raise ValueError(f"Payment receipt {receipt_number} already exists.")
+
+    if payment is None:
+        raise ValueError("Unable to generate a unique receipt number. Please retry.")
+
+    locked_customer.credit_balance = _q(
+        max(Decimal("0.00"), locked_customer.credit_balance - amount)
+    )
+    locked_customer.save(update_fields=["credit_balance", "updated_at"])
+
+    if locked_sale is not None:
+        locked_sale.paid_amount = _q(locked_sale.paid_amount + amount)
+        locked_sale.due_amount = _q(
+            max(Decimal("0.00"), locked_sale.total_amount - locked_sale.paid_amount)
+        )
+        locked_sale.save(update_fields=["paid_amount", "due_amount", "updated_at"])
+
+    post_customer_payment_entry(payment, user)
+
+    return CustomerPayment.objects.select_related(
+        "customer", "sale", "received_by"
+    ).get(pk=payment.pk)
 
 
 @transaction.atomic

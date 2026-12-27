@@ -4,9 +4,10 @@ from rest_framework.permissions import IsAuthenticated
 
 from core.permissions import IsManagerOrAdmin, IsManagerOrAdminOrReadOnly
 
-from .models import Customer, CustomerGroup, Vendor, VendorGroup
+from .models import Customer, CustomerGroup, CustomerOutlet, Vendor, VendorGroup
 from .serializers import (
     CustomerGroupSerializer,
+    CustomerOutletSerializer,
     CustomerSerializer,
     VendorGroupSerializer,
     VendorSerializer,
@@ -25,11 +26,25 @@ class CustomerGroupViewSet(viewsets.ModelViewSet):
 
 @extend_schema(tags=["Parties"])
 class CustomerViewSet(viewsets.ModelViewSet):
-    queryset = Customer.objects.select_related("group").all()
+    queryset = Customer.objects.select_related("group").prefetch_related("outlets").all()
     serializer_class = CustomerSerializer
     filterset_fields = ["phone", "group", "is_active"]
     search_fields = ["name", "phone", "email", "address"]
     ordering_fields = ["name", "loyalty_points", "credit_balance", "created_at"]
+
+    def get_permissions(self):
+        if self.action == "destroy":
+            return [IsManagerOrAdmin()]
+        return [IsAuthenticated()]
+
+
+@extend_schema(tags=["Parties"])
+class CustomerOutletViewSet(viewsets.ModelViewSet):
+    queryset = CustomerOutlet.objects.select_related("customer").all()
+    serializer_class = CustomerOutletSerializer
+    filterset_fields = ["customer", "is_active"]
+    search_fields = ["name", "outlet_code", "contact_person", "phone", "address", "customer__name"]
+    ordering_fields = ["customer__name", "name", "created_at"]
 
     def get_permissions(self):
         if self.action == "destroy":

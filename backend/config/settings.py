@@ -218,6 +218,15 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "Production REST API for the CottonKing POS System.",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    "ENUM_NAME_OVERRIDES": {
+        "AttendanceStatusEnum": "core.models.Attendance.Status",
+        "StockTransferStatusEnum": "inventory.models.StockTransfer.Status",
+        "ShiftStatusEnum": "transactions.models.CashRegisterShift.Status",
+        "PurchaseStatusEnum": "transactions.models.Purchase.Status",
+        "SaleStatusEnum": "transactions.models.Sale.Status",
+        "SalePaymentMethodEnum": "transactions.models.SalePayment.Method",
+        "CustomerPaymentMethodEnum": "transactions.models.CustomerPayment.Method",
+    },
 }
 
 

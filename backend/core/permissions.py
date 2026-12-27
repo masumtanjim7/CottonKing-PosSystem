@@ -17,6 +17,25 @@ def get_or_create_staff_profile(user) -> StaffProfile:
     return profile
 
 
+def is_superadmin(user) -> bool:
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    try:
+        profile = user.staff_profile
+    except StaffProfile.DoesNotExist:
+        return False
+    return profile.is_active and profile.role == StaffProfile.Role.SUPERADMIN
+
+
+class IsSuperAdmin(BasePermission):
+    """Allow access strictly to active SuperAdmin staff (or Django superusers)."""
+
+    def has_permission(self, request, view) -> bool:
+        return is_superadmin(request.user)
+
+
 def is_admin_or_superadmin(user) -> bool:
     if not user or not user.is_authenticated:
         return False

@@ -6,7 +6,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
-from core.models import TimeStampedModel
+from core.models import TimeStampedModel, get_default_warehouse
 
 User = get_user_model()
 
@@ -35,6 +35,13 @@ class BranchStock(TimeStampedModel):
         ordering = ["branch__code", "variant__sku"]
         verbose_name = "Branch Stock"
         verbose_name_plural = "Branch Stocks"
+
+    def save(self, *args, **kwargs):
+        if not self.branch_id:
+            default_wh = get_default_warehouse()
+            if default_wh is not None:
+                self.branch = default_wh
+        super().save(*args, **kwargs)
 
     def __str__(self) -> str:
         return f"{self.branch.code} | {self.variant.sku}: {self.quantity}"

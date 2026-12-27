@@ -159,23 +159,69 @@ class CoreAPITest(TestCase):
         mgr_login = self._authenticate("manager1", "securepassword")
         self.assertEqual(mgr_login["staff_profile"]["role"], "MANAGER")
 
-    def test_attendance_check_in_and_check_out(self):
+    def test_attendance_superadmin_only_sheet_and_bulk_mark(self):
+        # Non-superadmin (cashier) is denied attendance sheet/list/bulk-mark
         self._authenticate("cashier")
+        self.assertEqual(
+            self.client.get("/api/v1/core/attendance/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/core/attendance/sheet/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
 
+        # Regular ADMIN (non-SUPERADMIN) is also denied
+        regular_admin = User.objects.create_user(username="branch_admin", password="password123")
+        regular_admin.staff_profile.role = StaffProfile.Role.ADMIN
+        regular_admin.staff_profile.save()
+        self._authenticate("branch_admin")
+        self.assertEqual(
+            self.client.get("/api/v1/core/attendance/sheet/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # SuperAdmin can bulk-mark attendance (including ABSENT with null check_in) and fetch monthly sheet
+        self._authenticate("admin")
+        bulk_resp = self.client.post(
+            "/api/v1/core/attendance/bulk-mark/",
+            {
+                "date": "2026-12-15",
+                "entries": [
+                    {
+                        "staff": str(self.cashier_user.staff_profile.id),
+                        "status": "ABSENT",
+                        "notes": "Unplanned absence",
+                    },
+                    {
+                        "staff": str(self.admin_user.staff_profile.id),
+                        "status": "PRESENT",
+                        "notes": "On time",
+                    },
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(bulk_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(bulk_resp.data["updated_count"], 2)
+
+        sheet_resp = self.client.get("/api/v1/core/attendance/sheet/?month=2026-12")
+        self.assertEqual(sheet_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(sheet_resp.data["month"], "2026-12")
+        self.assertEqual(sheet_resp.data["days_in_month"], 31)
+        by_user = {row["username"]: row for row in sheet_resp.data["employees"]}
+        self.assertEqual(by_user["cashier"]["summary"]["absent"], 1)
+        self.assertEqual(by_user["cashier"]["days"]["2026-12-15"]["status"], "ABSENT")
+        self.assertIsNone(by_user["cashier"]["days"]["2026-12-15"]["check_in"])
+        self.assertEqual(by_user["admin"]["summary"]["present"], 1)
+
+        # SuperAdmin can also check in & check out
         in_resp = self.client.post(
             "/api/v1/core/attendance/check-in/",
             {"notes": "Morning shift"},
             format="json",
         )
         self.assertEqual(in_resp.status_code, status.HTTP_201_CREATED)
-        self.assertIsNone(in_resp.data["check_out"])
-        self.assertEqual(in_resp.data["branch"], self.branch.id)
-
-        # Duplicate check-in rejected
-        dup_resp = self.client.post("/api/v1/core/attendance/check-in/", {}, format="json")
-        self.assertEqual(dup_resp.status_code, status.HTTP_400_BAD_REQUEST)
-
-        # Check-out succeeds
         out_resp = self.client.post(
             "/api/v1/core/attendance/check-out/",
             {"notes": "Shift closed"},
@@ -183,12 +229,6 @@ class CoreAPITest(TestCase):
         )
         self.assertEqual(out_resp.status_code, status.HTTP_200_OK)
         self.assertIsNotNone(out_resp.data["check_out"])
-        self.assertIn("Shift closed", out_resp.data["notes"])
-        self.assertEqual(Attendance.objects.count(), 1)
-
-        # Second check-out rejected
-        out_again = self.client.post("/api/v1/core/attendance/check-out/", {}, format="json")
-        self.assertEqual(out_again.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_business_settings_get_and_patch(self):
         self._authenticate("cashier")

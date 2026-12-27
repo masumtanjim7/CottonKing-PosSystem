@@ -45,6 +45,19 @@ class Branch(TimeStampedModel):
         return f"{self.code} - {self.name}"
 
 
+def get_default_warehouse() -> Branch | None:
+    """Return CottonKing's active primary WAREHOUSE branch (falling back to any active branch)."""
+    return (
+        Branch.objects.filter(
+            branch_type=Branch.BranchType.WAREHOUSE,
+            is_active=True,
+        )
+        .order_by("code")
+        .first()
+        or Branch.objects.filter(is_active=True).order_by("code").first()
+    )
+
+
 class StaffProfile(TimeStampedModel):
     class Role(models.TextChoices):
         SUPERADMIN = "SUPERADMIN", "Super Admin"
@@ -102,6 +115,13 @@ class StaffProfile(TimeStampedModel):
 
 
 class Attendance(TimeStampedModel):
+    class Status(models.TextChoices):
+        PRESENT = "PRESENT", "Present"
+        ABSENT = "ABSENT", "Absent"
+        LATE = "LATE", "Late"
+        HALF_DAY = "HALF_DAY", "Half Day"
+        LEAVE = "LEAVE", "Leave"
+
     staff = models.ForeignKey(
         StaffProfile,
         on_delete=models.CASCADE,
@@ -110,22 +130,39 @@ class Attendance(TimeStampedModel):
     branch = models.ForeignKey(
         Branch,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="attendances",
     )
     date = models.DateField(default=timezone.localdate)
-    check_in = models.DateTimeField(default=timezone.now)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PRESENT,
+        db_index=True,
+    )
+    check_in = models.DateTimeField(null=True, blank=True)
     check_out = models.DateTimeField(null=True, blank=True)
     notes = models.TextField(blank=True)
 
     class Meta:
+        unique_together = ("staff", "date")
         ordering = ["-date", "-check_in"]
         indexes = [
             models.Index(fields=["staff", "date"]),
             models.Index(fields=["branch", "date"]),
         ]
 
+    def save(self, *args, **kwargs):
+        if not self.branch_id:
+            default_branch = self.staff.branch if self.staff_id and self.staff.branch_id else get_default_warehouse()
+            if default_branch is not None:
+                self.branch = default_branch
+        super().save(*args, **kwargs)
+
     def __str__(self) -> str:
-        return f"{self.staff.user.username} @ {self.branch.code} ({self.date})"
+        branch_code = self.branch.code if self.branch_id else "N/A"
+        return f"{self.staff.user.username} @ {branch_code} ({self.date}) [{self.status}]"
 
 
 class BusinessSetting(TimeStampedModel):

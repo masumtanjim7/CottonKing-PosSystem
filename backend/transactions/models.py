@@ -6,7 +6,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
-from core.models import TimeStampedModel
+from core.models import TimeStampedModel, get_default_warehouse
 
 User = get_user_model()
 
@@ -71,6 +71,13 @@ class CashRegisterShift(TimeStampedModel):
 
     class Meta:
         ordering = ["-opened_at"]
+
+    def save(self, *args, **kwargs):
+        if not self.branch_id:
+            default_wh = get_default_warehouse()
+            if default_wh is not None:
+                self.branch = default_wh
+        super().save(*args, **kwargs)
 
     def __str__(self) -> str:
         return f"Shift {self.branch.code} | {self.cashier.user.username} [{self.status}]"
@@ -153,6 +160,10 @@ class Purchase(TimeStampedModel):
     def save(self, *args, **kwargs):
         if not self.purchase_number:
             self.purchase_number = generate_purchase_number()
+        if not self.branch_id:
+            default_wh = get_default_warehouse()
+            if default_wh is not None:
+                self.branch = default_wh
         super().save(*args, **kwargs)
 
     def __str__(self) -> str:
@@ -200,6 +211,12 @@ class Sale(TimeStampedModel):
         VOID = "VOID", "Void"
         RETURNED = "RETURNED", "Returned"
 
+    class DeliveryStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        DISPATCHED = "DISPATCHED", "Dispatched"
+        DELIVERED = "DELIVERED", "Delivered"
+        RETURNED = "RETURNED", "Returned"
+
     client_sale_uuid = models.UUIDField(
         unique=True,
         null=True,
@@ -225,6 +242,13 @@ class Sale(TimeStampedModel):
     )
     customer = models.ForeignKey(
         "parties.Customer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales",
+    )
+    outlet = models.ForeignKey(
+        "parties.CustomerOutlet",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
@@ -267,6 +291,11 @@ class Sale(TimeStampedModel):
         decimal_places=2,
         default=Decimal("0.00"),
     )
+    due_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
     change_amount = models.DecimalField(
         max_digits=12,
         decimal_places=2,
@@ -278,6 +307,22 @@ class Sale(TimeStampedModel):
         default=Status.COMPLETED,
         db_index=True,
     )
+    chalan_number = models.CharField(
+        max_length=50,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+    delivery_status = models.CharField(
+        max_length=20,
+        choices=DeliveryStatus.choices,
+        default=DeliveryStatus.DELIVERED,
+        db_index=True,
+    )
+    delivery_address = models.TextField(blank=True)
+    delivered_by = models.CharField(max_length=120, blank=True)
+    vehicle_no = models.CharField(max_length=50, blank=True)
     is_offline_synced = models.BooleanField(default=False)
     has_stock_discrepancy = models.BooleanField(default=False)
     sold_at = models.DateTimeField(default=timezone.now)
@@ -289,6 +334,15 @@ class Sale(TimeStampedModel):
             models.Index(fields=["branch", "-sold_at"]),
             models.Index(fields=["status", "-sold_at"]),
         ]
+
+    def save(self, *args, **kwargs):
+        if not self.branch_id:
+            default_wh = get_default_warehouse()
+            if default_wh is not None:
+                self.branch = default_wh
+        if self.chalan_number == "":
+            self.chalan_number = None
+        super().save(*args, **kwargs)
 
     def __str__(self) -> str:
         return f"{self.invoice_number} ({self.total_amount}) [{self.status}]"
@@ -437,3 +491,59 @@ class SaleReturnItem(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.sale_return.return_number}: {self.variant.sku} x {self.quantity}"
+
+
+class CustomerPayment(TimeStampedModel):
+    """B2B due / installment payment collection from wholesale & retail customers."""
+
+    class Method(models.TextChoices):
+        CASH = "CASH", "Cash"
+        BANK_TRANSFER = "BANK_TRANSFER", "Bank Transfer"
+        CHEQUE = "CHEQUE", "Cheque"
+        BKASH = "BKASH", "bKash"
+        NAGAD = "NAGAD", "Nagad"
+        CARD = "CARD", "Card"
+
+    receipt_number = models.CharField(
+        max_length=50,
+        unique=True,
+        db_index=True,
+    )
+    customer = models.ForeignKey(
+        "parties.Customer",
+        on_delete=models.PROTECT,
+        related_name="payments",
+    )
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="customer_payments",
+    )
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    method = models.CharField(
+        max_length=20,
+        choices=Method.choices,
+        default=Method.CASH,
+    )
+    reference_no = models.CharField(max_length=100, blank=True)
+    payment_date = models.DateField(default=timezone.localdate, db_index=True)
+    notes = models.TextField(blank=True)
+    received_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="received_customer_payments",
+    )
+
+    class Meta:
+        ordering = ["-payment_date", "-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.receipt_number} | {self.customer.name} ({self.amount})"

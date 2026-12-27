@@ -2,7 +2,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from catalog.models import ProductVariant
-from core.models import Branch
+from core.models import Branch, get_default_warehouse
 
 from .models import BranchStock, StockMovement, StockTransfer, StockTransferItem
 
@@ -85,7 +85,11 @@ class StockMovementSerializer(serializers.ModelSerializer):
 
 
 class StockAdjustmentSerializer(serializers.Serializer):
-    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all())
+    branch = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.all(),
+        required=False,
+        allow_null=True,
+    )
     variant = serializers.PrimaryKeyRelatedField(queryset=ProductVariant.objects.all())
     quantity_change = serializers.IntegerField(
         help_text="Positive integer to add stock, negative integer to deduct stock.",
@@ -101,6 +105,14 @@ class StockAdjustmentSerializer(serializers.Serializer):
         if value == 0:
             raise serializers.ValidationError("quantity_change must be non-zero.")
         return value
+
+    def validate(self, attrs):
+        if not attrs.get("branch"):
+            default_wh = get_default_warehouse()
+            if default_wh is None:
+                raise serializers.ValidationError({"branch": "No default warehouse configured."})
+            attrs["branch"] = default_wh
+        return attrs
 
 
 class StockTransferItemSerializer(serializers.ModelSerializer):
