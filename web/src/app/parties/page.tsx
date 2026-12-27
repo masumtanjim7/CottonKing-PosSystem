@@ -3,13 +3,17 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  Banknote,
   Building2,
   CheckCircle2,
   Edit3,
   Loader2,
+  MapPin,
   Plus,
+  Receipt,
   RefreshCw,
   Search,
+  Store,
   Tag,
   Trash2,
   Users,
@@ -17,17 +21,25 @@ import {
 } from "lucide-react";
 
 import AppShell from "@/components/layout/AppShell";
+import CollectPaymentModal from "@/components/pos/CollectPaymentModal";
 import api, { extractApiError, fetchAllPages } from "@/lib/api";
 import { formatBDT } from "@/lib/format";
 import { useAuthStore } from "@/store/authStore";
 import type {
   CustomerAPI,
   CustomerGroupAPI,
+  CustomerOutletAPI,
+  CustomerPaymentAPI,
   VendorAPI,
   VendorGroupAPI,
 } from "@/types/pos";
 
-type PartiesTab = "customers" | "customer-groups" | "vendors" | "vendor-groups";
+type PartiesTab =
+  | "customers"
+  | "payments"
+  | "customer-groups"
+  | "vendors"
+  | "vendor-groups";
 
 interface ToastState {
   id: number;
@@ -47,6 +59,7 @@ export default function PartiesPage() {
   const [customerGroups, setCustomerGroups] = useState<CustomerGroupAPI[]>([]);
   const [vendors, setVendors] = useState<VendorAPI[]>([]);
   const [vendorGroups, setVendorGroups] = useState<VendorGroupAPI[]>([]);
+  const [payments, setPayments] = useState<CustomerPaymentAPI[]>([]);
 
   const [customerSearch, setCustomerSearch] = useState("");
   const [vendorSearch, setVendorSearch] = useState("");
@@ -63,6 +76,25 @@ export default function PartiesPage() {
   const [custActive, setCustActive] = useState(true);
   const [custSaving, setCustSaving] = useState(false);
   const [custError, setCustError] = useState<string | null>(null);
+
+  // Manage Outlets Modal (B2B Showrooms)
+  const [outletsModalCustomer, setOutletsModalCustomer] =
+    useState<CustomerAPI | null>(null);
+  const [editingOutlet, setEditingOutlet] = useState<CustomerOutletAPI | null>(
+    null
+  );
+  const [oName, setOName] = useState("");
+  const [oCode, setOCode] = useState("");
+  const [oContact, setOContact] = useState("");
+  const [oPhone, setOPhone] = useState("");
+  const [oAddress, setOAddress] = useState("");
+  const [oSaving, setOSaving] = useState(false);
+  const [oError, setOError] = useState<string | null>(null);
+
+  // Collect Payment Modal
+  const [collectCustomer, setCollectCustomer] = useState<CustomerAPI | null>(
+    null
+  );
 
   // Customer Group Modal
   const [cgModalOpen, setCgModalOpen] = useState(false);
@@ -111,16 +143,26 @@ export default function PartiesPage() {
     async (isManual = false) => {
       if (isManual) setRefreshing(true);
       try {
-        const [custList, cgList, vendList, vgList] = await Promise.all([
-          fetchAllPages<CustomerAPI>("/parties/customers/"),
-          fetchAllPages<CustomerGroupAPI>("/parties/customer-groups/"),
-          fetchAllPages<VendorAPI>("/parties/vendors/"),
-          fetchAllPages<VendorGroupAPI>("/parties/vendor-groups/"),
-        ]);
+        const [custList, cgList, vendList, vgList, payList] = await Promise.all(
+          [
+            fetchAllPages<CustomerAPI>("/parties/customers/"),
+            fetchAllPages<CustomerGroupAPI>("/parties/customer-groups/"),
+            fetchAllPages<VendorAPI>("/parties/vendors/"),
+            fetchAllPages<VendorGroupAPI>("/parties/vendor-groups/"),
+            fetchAllPages<CustomerPaymentAPI>(
+              "/transactions/customer-payments/"
+            ),
+          ]
+        );
         setCustomers(custList);
         setCustomerGroups(cgList);
         setVendors(vendList);
         setVendorGroups(vgList);
+        setPayments(payList);
+
+        setOutletsModalCustomer((prev) =>
+          prev ? custList.find((c) => c.id === prev.id) ?? null : null
+        );
       } catch (err) {
         showToast(extractApiError(err, "Failed to load parties data."), "error");
       } finally {
@@ -140,13 +182,15 @@ export default function PartiesPage() {
       fetchAllPages<CustomerGroupAPI>("/parties/customer-groups/"),
       fetchAllPages<VendorAPI>("/parties/vendors/"),
       fetchAllPages<VendorGroupAPI>("/parties/vendor-groups/"),
+      fetchAllPages<CustomerPaymentAPI>("/transactions/customer-payments/"),
     ])
-      .then(([custList, cgList, vendList, vgList]) => {
+      .then(([custList, cgList, vendList, vgList, payList]) => {
         if (!active) return;
         setCustomers(custList);
         setCustomerGroups(cgList);
         setVendors(vendList);
         setVendorGroups(vgList);
+        setPayments(payList);
       })
       .catch((err) => {
         if (active) {
@@ -247,6 +291,83 @@ export default function PartiesPage() {
     }
   }
 
+  // ---- Customer Outlets CRUD ----
+  function openOutletsModal(customer: CustomerAPI) {
+    setOutletsModalCustomer(customer);
+    setEditingOutlet(null);
+    setOName("");
+    setOCode("");
+    setOContact("");
+    setOPhone("");
+    setOAddress("");
+    setOError(null);
+  }
+
+  function startEditOutlet(outlet: CustomerOutletAPI) {
+    setEditingOutlet(outlet);
+    setOName(outlet.name);
+    setOCode(outlet.outlet_code || "");
+    setOContact(outlet.contact_person || "");
+    setOPhone(outlet.phone || "");
+    setOAddress(outlet.address || "");
+    setOError(null);
+  }
+
+  async function handleSaveOutlet(e: FormEvent) {
+    e.preventDefault();
+    if (!outletsModalCustomer) return;
+    setOError(null);
+    if (!oName.trim()) {
+      setOError("Outlet / Showroom name is required.");
+      return;
+    }
+
+    setOSaving(true);
+    const payload = {
+      customer: outletsModalCustomer.id,
+      name: oName.trim(),
+      outlet_code: oCode.trim().toUpperCase(),
+      contact_person: oContact.trim(),
+      phone: oPhone.trim(),
+      address: oAddress.trim(),
+      is_active: true,
+    };
+    try {
+      if (editingOutlet) {
+        await api.patch(
+          `/parties/customer-outlets/${editingOutlet.id}/`,
+          payload
+        );
+        showToast(`Updated outlet "${payload.name}".`);
+      } else {
+        await api.post("/parties/customer-outlets/", payload);
+        showToast(`Added outlet "${payload.name}".`);
+      }
+      setEditingOutlet(null);
+      setOName("");
+      setOCode("");
+      setOContact("");
+      setOPhone("");
+      setOAddress("");
+      await loadAllParties(true);
+    } catch (err) {
+      setOError(extractApiError(err, "Failed to save customer outlet."));
+    } finally {
+      setOSaving(false);
+    }
+  }
+
+  async function handleDeleteOutlet(outlet: CustomerOutletAPI) {
+    if (!window.confirm(`Remove outlet "${outlet.name}"?`)) return;
+    try {
+      await api.delete(`/parties/customer-outlets/${outlet.id}/`);
+      showToast(`Removed outlet "${outlet.name}".`);
+      await loadAllParties(true);
+    } catch (err) {
+      showToast(extractApiError(err, "Failed to remove outlet."), "error");
+    }
+  }
+
   // ---- Customer Group CRUD ----
   function openCreateCg() {
     setEditingCg(null);
@@ -308,7 +429,10 @@ export default function PartiesPage() {
       showToast(`Deleted customer group "${g.name}".`);
       await loadAllParties(true);
     } catch (err) {
-      showToast(extractApiError(err, "Failed to delete customer group."), "error");
+      showToast(
+        extractApiError(err, "Failed to delete customer group."),
+        "error"
+      );
     }
   }
 
@@ -433,7 +557,7 @@ export default function PartiesPage() {
   return (
     <AppShell
       title="Customers & Vendors"
-      subtitle="Retail & wholesale customer accounts, loyalty tiers, textile mills, and supplier payables"
+      subtitle="B2B wholesale clients (Shwapno, Meena Bazar, Arogga), Dhaka showrooms, due collection, and mills"
     >
       {/* Toast */}
       {toast && (
@@ -455,7 +579,7 @@ export default function PartiesPage() {
       )}
 
       {/* Tabs & Primary CTA */}
-      <div className="mb-6 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="mb-6 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="inline-flex flex-wrap rounded-2xl border border-slate-800 bg-slate-900/80 p-1 self-start">
           <button
             type="button"
@@ -471,6 +595,18 @@ export default function PartiesPage() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab("payments")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+              activeTab === "payments"
+                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                : "text-slate-400 hover:text-slate-100 border border-transparent"
+            }`}
+          >
+            <Receipt className="h-3.5 w-3.5" />
+            <span>Payment Collections ({payments.length})</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab("customer-groups")}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
               activeTab === "customer-groups"
@@ -479,7 +615,7 @@ export default function PartiesPage() {
             }`}
           >
             <Tag className="h-3.5 w-3.5" />
-            <span>Customer Groups ({customerGroups.length})</span>
+            <span>Customer Groups</span>
           </button>
           <button
             type="button"
@@ -503,7 +639,7 @@ export default function PartiesPage() {
             }`}
           >
             <Tag className="h-3.5 w-3.5" />
-            <span>Vendor Groups ({vendorGroups.length})</span>
+            <span>Vendor Groups</span>
           </button>
         </div>
 
@@ -565,7 +701,7 @@ export default function PartiesPage() {
         </div>
       </div>
 
-      {/* TAB 1: CUSTOMERS */}
+      {/* TAB 1: B2B & RETAIL CUSTOMERS */}
       {activeTab === "customers" && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4">
@@ -575,7 +711,7 @@ export default function PartiesPage() {
                 type="text"
                 value={customerSearch}
                 onChange={(e) => setCustomerSearch(e.target.value)}
-                placeholder="Search customers by name, phone, or group..."
+                placeholder="Search B2B clients or customers by name, phone, or group..."
                 className="w-full rounded-xl border border-slate-700/80 bg-slate-950 pl-10 pr-4 py-2.5 text-xs text-white placeholder:text-slate-500 outline-none focus:border-emerald-400"
               />
             </div>
@@ -585,72 +721,115 @@ export default function PartiesPage() {
             {loading ? (
               <div className="p-10 flex items-center justify-center gap-2 text-sm text-slate-400">
                 <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
-                <span>Loading customers...</span>
+                <span>Loading B2B clients &amp; customers...</span>
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      <th className="py-3 px-4">Customer</th>
-                      <th className="py-3 px-4">Phone</th>
-                      <th className="py-3 px-4">Group</th>
-                      <th className="py-3 px-4 text-right">Loyalty Pts</th>
-                      <th className="py-3 px-4 text-right">Credit Balance</th>
-                      <th className="py-3 px-4 text-right">Action</th>
+                      <th className="py-3 px-4">Client / Customer</th>
+                      <th className="py-3 px-3">Phone</th>
+                      <th className="py-3 px-3">Group</th>
+                      <th className="py-3 px-3 text-center">Outlets</th>
+                      <th className="py-3 px-3 text-right">Total Due (&#2547;)</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80 text-xs">
-                    {filteredCustomers.map((c) => (
-                      <tr key={c.id} className="hover:bg-slate-800/40 transition">
-                        <td className="py-3.5 px-4">
-                          <p className="font-semibold text-white">{c.name}</p>
-                          {c.email && (
-                            <p className="text-[11px] text-slate-400">
-                              {c.email}
-                            </p>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-slate-200">
-                          {c.phone}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          {c.group_name ? (
-                            <span className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-emerald-300">
-                              {c.group_name}
-                              {c.group_discount_percent &&
-                              Number(c.group_discount_percent) > 0
-                                ? ` (${c.group_discount_percent}%)`
-                                : ""}
-                            </span>
-                          ) : (
-                            <span className="text-slate-500">—</span>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono font-semibold text-sky-300">
-                          {c.loyalty_points}
-                        </td>
-                        <td
-                          className={`py-3.5 px-4 text-right font-mono font-bold ${
-                            Number(c.credit_balance) > 0
-                              ? "text-amber-300"
-                              : "text-slate-300"
-                          }`}
+                    {filteredCustomers.map((c) => {
+                      const outletCount = c.outlets?.length ?? 0;
+                      const dueAmount = Number(c.credit_balance) || 0;
+
+                      return (
+                        <tr
+                          key={c.id}
+                          className="hover:bg-slate-800/40 transition"
                         >
-                          {formatBDT(c.credit_balance)}
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => openEditCustomer(c)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 cursor-pointer"
-                          >
-                            <Edit3 className="h-3 w-3" />
-                            <span>Edit</span>
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                          <td className="py-3.5 px-4">
+                            <p className="font-semibold text-white">{c.name}</p>
+                            {c.email && (
+                              <p className="text-[11px] text-slate-400">
+                                {c.email}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-3 font-mono text-slate-200">
+                            {c.phone}
+                          </td>
+                          <td className="py-3.5 px-3">
+                            {c.group_name ? (
+                              <span className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-emerald-300">
+                                {c.group_name}
+                                {c.group_discount_percent &&
+                                Number(c.group_discount_percent) > 0
+                                  ? ` (${c.group_discount_percent}%)`
+                                  : ""}
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">—</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-3 text-center">
+                            <button
+                              type="button"
+                              onClick={() => openOutletsModal(c)}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold transition cursor-pointer ${
+                                outletCount > 0
+                                  ? "border-sky-500/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
+                                  : "border-slate-700 bg-slate-800 text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              <Store className="h-3 w-3" />
+                              <span>{outletCount}</span>
+                            </button>
+                          </td>
+                          <td className="py-3.5 px-3 text-right">
+                            <span
+                              className={`inline-flex rounded-lg border px-2.5 py-0.5 font-mono font-bold ${
+                                dueAmount > 0
+                                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                                  : "border-slate-800 bg-slate-900 text-slate-400"
+                              }`}
+                            >
+                              {formatBDT(dueAmount)}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openOutletsModal(c)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-sky-300 cursor-pointer"
+                              >
+                                <MapPin className="h-3 w-3" />
+                                <span>Manage Outlets</span>
+                              </button>
+
+                              {dueAmount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCollectCustomer(c)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 cursor-pointer"
+                                >
+                                  <Banknote className="h-3 w-3" />
+                                  <span>Collect Payment</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => openEditCustomer(c)}
+                                className="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 p-1.5 text-slate-300 hover:text-white cursor-pointer"
+                                title="Edit Customer"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -659,7 +838,82 @@ export default function PartiesPage() {
         </div>
       )}
 
-      {/* TAB 2: CUSTOMER GROUPS */}
+      {/* TAB 2: PAYMENT COLLECTIONS */}
+      {activeTab === "payments" && (
+        <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 overflow-hidden">
+          {payments.length === 0 ? (
+            <div className="p-12 text-center text-slate-400">
+              <Banknote className="mx-auto h-9 w-9 text-slate-600 mb-2" />
+              <p className="text-sm font-medium text-slate-300">
+                No B2B due payment receipts collected yet
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                Collect installments from customers with due balances on the
+                Customers tab or Sales History.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <th className="py-3 px-4">Receipt #</th>
+                    <th className="py-3 px-3">Customer</th>
+                    <th className="py-3 px-3">Invoice Ref</th>
+                    <th className="py-3 px-3">Method &amp; Ref</th>
+                    <th className="py-3 px-3 text-right">Amount</th>
+                    <th className="py-3 px-4">Date &amp; By</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/80 text-xs">
+                  {payments.map((pay) => (
+                    <tr
+                      key={pay.id}
+                      className="hover:bg-slate-800/40 transition"
+                    >
+                      <td className="py-3.5 px-4 font-mono font-bold text-emerald-300">
+                        {pay.receipt_number}
+                      </td>
+                      <td className="py-3.5 px-3">
+                        <p className="font-semibold text-white">
+                          {pay.customer_name}
+                        </p>
+                        <p className="font-mono text-[10px] text-slate-400">
+                          {pay.customer_phone}
+                        </p>
+                      </td>
+                      <td className="py-3.5 px-3 font-mono text-sky-300">
+                        {pay.sale_invoice_number || "General Account"}
+                      </td>
+                      <td className="py-3.5 px-3">
+                        <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-200">
+                          {pay.method}
+                        </span>
+                        {pay.reference_no && (
+                          <span className="ml-1.5 font-mono text-[10px] text-slate-400">
+                            {pay.reference_no}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-3 text-right font-mono font-bold text-emerald-400">
+                        {formatBDT(pay.amount)}
+                      </td>
+                      <td className="py-3.5 px-4 font-mono text-slate-400 whitespace-nowrap">
+                        {pay.payment_date}
+                        {pay.received_by_username
+                          ? ` • ${pay.received_by_username}`
+                          : ""}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: CUSTOMER GROUPS */}
       {activeTab === "customer-groups" && (
         <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 overflow-hidden">
           <div className="overflow-x-auto">
@@ -718,7 +972,7 @@ export default function PartiesPage() {
         </div>
       )}
 
-      {/* TAB 3: VENDORS */}
+      {/* TAB 4: VENDORS */}
       {activeTab === "vendors" && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4">
@@ -796,7 +1050,7 @@ export default function PartiesPage() {
         </div>
       )}
 
-      {/* TAB 4: VENDOR GROUPS */}
+      {/* TAB 5: VENDOR GROUPS */}
       {activeTab === "vendor-groups" && (
         <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 overflow-hidden">
           <div className="overflow-x-auto">
@@ -849,6 +1103,221 @@ export default function PartiesPage() {
             </table>
           </div>
         </div>
+      )}
+
+      {/* MANAGE CLIENT OUTLETS / SHOWROOMS MODAL */}
+      {outletsModalCustomer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl max-h-[92vh] overflow-y-auto space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  Showrooms &amp; Outlets — {outletsModalCustomer.name}
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Manage delivery destinations used for B2B wholesale billing
+                  &amp; Delivery Chalans
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOutletsModalCustomer(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Existing Outlets List */}
+            <div className="space-y-2">
+              {!outletsModalCustomer.outlets ||
+              outletsModalCustomer.outlets.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-500">
+                  No showrooms/outlets registered for {outletsModalCustomer.name}{" "}
+                  yet. Add one below.
+                </p>
+              ) : (
+                outletsModalCustomer.outlets.map((outlet) => (
+                  <div
+                    key={outlet.id}
+                    className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0 text-xs">
+                      <p className="font-semibold text-white">
+                        {outlet.name}
+                        {outlet.outlet_code && (
+                          <span className="ml-2 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                            {outlet.outlet_code}
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-slate-400 mt-0.5">
+                        {outlet.address || "No address set"}
+                      </p>
+                      {(outlet.contact_person || outlet.phone) && (
+                        <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                          {outlet.contact_person}
+                          {outlet.contact_person && outlet.phone ? " • " : ""}
+                          {outlet.phone}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => startEditOutlet(outlet)}
+                        className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:text-white cursor-pointer"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteOutlet(outlet)}
+                        className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Add / Edit Outlet Form */}
+            <form
+              onSubmit={handleSaveOutlet}
+              className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                  {editingOutlet
+                    ? `Editing: ${editingOutlet.name}`
+                    : "Add New Showroom / Outlet"}
+                </h3>
+                {editingOutlet && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingOutlet(null);
+                      setOName("");
+                      setOCode("");
+                      setOContact("");
+                      setOPhone("");
+                      setOAddress("");
+                    }}
+                    className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    Reset to Add
+                  </button>
+                )}
+              </div>
+
+              {oError && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span>{oError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Outlet Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={oName}
+                    onChange={(e) => setOName(e.target.value)}
+                    placeholder="e.g. Shwapno Mirpur 10"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Outlet Code
+                  </label>
+                  <input
+                    type="text"
+                    value={oCode}
+                    onChange={(e) => setOCode(e.target.value)}
+                    placeholder="SHW-MRP10"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs uppercase text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Contact Person
+                  </label>
+                  <input
+                    type="text"
+                    value={oContact}
+                    onChange={(e) => setOContact(e.target.value)}
+                    placeholder="Branch Manager name"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Phone
+                  </label>
+                  <input
+                    type="text"
+                    value={oPhone}
+                    onChange={(e) => setOPhone(e.target.value)}
+                    placeholder="+88017..."
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Delivery Address *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={oAddress}
+                  onChange={(e) => setOAddress(e.target.value)}
+                  placeholder="Full showroom street address in Dhaka"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={oSaving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-60 cursor-pointer"
+                >
+                  {oSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{editingOutlet ? "Update Outlet" : "Add Outlet"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* COLLECT B2B PAYMENT MODAL */}
+      {collectCustomer && (
+        <CollectPaymentModal
+          customerId={collectCustomer.id}
+          customerName={collectCustomer.name}
+          currentDue={Number(collectCustomer.credit_balance) || 0}
+          onClose={() => setCollectCustomer(null)}
+          onSuccess={(payment) => {
+            setCollectCustomer(null);
+            showToast(
+              `Recorded payment ${payment.receipt_number} (${formatBDT(payment.amount)}) and posted to accounting.`
+            );
+            void loadAllParties(true);
+          }}
+        />
       )}
 
       {/* CUSTOMER MODAL */}
@@ -945,7 +1414,7 @@ export default function PartiesPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Address
+                  Head Office Address
                 </label>
                 <input
                   type="text"
@@ -1016,7 +1485,6 @@ export default function PartiesPage() {
                   required
                   value={cgName}
                   onChange={(e) => setCgName(e.target.value)}
-                  placeholder="e.g. VIP, Regular, Wholesale"
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
                 />
               </div>
@@ -1225,7 +1693,6 @@ export default function PartiesPage() {
                   required
                   value={vgName}
                   onChange={(e) => setVgName(e.target.value)}
-                  placeholder="e.g. Local Knitwear & Hosiery Mills"
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
                 />
               </div>

@@ -90,7 +90,6 @@ function getServerToday(): string {
 export default function AccountingPage() {
   const accessToken = useAuthStore((s) => s.accessToken);
   const hasHydrated = useAuthStore((s) => s.hasHydrated);
-  const branches = useAuthStore((s) => s.branches);
   const selectedBranch = useAuthStore((s) => s.selectedBranch);
   const branchId = selectedBranch?.id ?? "";
 
@@ -134,7 +133,6 @@ export default function AccountingPage() {
   // Manual Journal Entry Modal
   const [jeModalOpen, setJeModalOpen] = useState(false);
   const [jeDate, setJeDate] = useState("");
-  const [jeBranch, setJeBranch] = useState("");
   const [jeDescription, setJeDescription] = useState("");
   const [jeRefId, setJeRefId] = useState("");
   const [jeLines, setJeLines] = useState<JournalLineDraft[]>([
@@ -325,7 +323,6 @@ export default function AccountingPage() {
   // ---- Manual Journal Entry Helpers ----
   function openManualJeModal() {
     setJeDate(todayIso());
-    setJeBranch(branchId || "");
     setJeDescription("");
     setJeRefId("");
     setJeLines([
@@ -415,7 +412,7 @@ export default function AccountingPage() {
     try {
       const { data } = await api.post<JournalEntryAPI>("/accounting/journals/", {
         date: jeDate,
-        branch: jeBranch || null,
+        branch: branchId || null,
         reference_type: "MANUAL",
         reference_id: jeRefId.trim(),
         description: jeDescription.trim(),
@@ -633,7 +630,7 @@ export default function AccountingPage() {
             <strong className="text-slate-200">
               {selectedBranch
                 ? `${selectedBranch.code} — ${selectedBranch.name}`
-                : "All Branches Consolidated"}
+                : "CottonKing Main Warehouse"}
             </strong>
           </span>
         </div>
@@ -1163,7 +1160,7 @@ export default function AccountingPage() {
             )}
 
             <form onSubmit={handleSaveJournal} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
                     Entry Date *
@@ -1175,23 +1172,6 @@ export default function AccountingPage() {
                     onChange={(e) => setJeDate(e.target.value)}
                     className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
                   />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Branch
-                  </label>
-                  <select
-                    value={jeBranch}
-                    onChange={(e) => setJeBranch(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
-                  >
-                    <option value="">Head Office / All</option>
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.code} — {b.name}
-                      </option>
-                    ))}
-                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">

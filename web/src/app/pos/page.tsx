@@ -12,6 +12,7 @@ import {
 import {
   AlertTriangle,
   Barcode,
+  Building2,
   CheckCircle2,
   CreditCard,
   Minus,
@@ -27,9 +28,11 @@ import {
 } from "lucide-react";
 
 import AppShell from "@/components/layout/AppShell";
+import A4InvoiceModal from "@/components/pos/A4InvoiceModal";
 import CheckoutModal, {
   type CheckoutCartLine,
 } from "@/components/pos/CheckoutModal";
+import DeliveryChalanModal from "@/components/pos/DeliveryChalanModal";
 import ShiftBar from "@/components/pos/ShiftBar";
 import ThermalReceiptModal from "@/components/pos/ThermalReceiptModal";
 import { formatBDT } from "@/lib/format";
@@ -126,11 +129,11 @@ export default function PosTerminalPage() {
     getServerOnlineSnapshot
   );
 
-  // Use selected branch, or default to first OUTLET branch when Admin is on "All Branches"
+  // Use CottonKing Main Warehouse by default
   const effectiveBranch = useMemo(() => {
     if (selectedBranch) return selectedBranch;
     return (
-      branches.find((b) => b.branch_type === "OUTLET") ?? branches[0] ?? null
+      branches.find((b) => b.branch_type === "WAREHOUSE") ?? branches[0] ?? null
     );
   }, [selectedBranch, branches]);
   const branchId = effectiveBranch?.id ?? null;
@@ -161,14 +164,18 @@ export default function PosTerminalPage() {
   const [saleType, setSaleType] = useState<SaleType>("RETAIL");
   const [cart, setCart] = useState<CartItem[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
+  const [selectedOutletId, setSelectedOutletId] = useState<string>("");
   const [customerSearch, setCustomerSearch] = useState("");
   const [orderDiscountInput, setOrderDiscountInput] = useState("0");
   const [heldCarts, setHeldCarts] = useState<HeldCart[]>(() => loadHeldCarts());
   const [heldModalOpen, setHeldModalOpen] = useState(false);
 
-  // Checkout & receipt modal state
+  // Checkout & printable document modal state
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
+  const [docViewMode, setDocViewMode] = useState<"thermal" | "a4" | "chalan">(
+    "thermal"
+  );
 
   // Toast feedback
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -323,6 +330,16 @@ export default function PosTerminalPage() {
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === selectedCustomerId) ?? null,
     [customers, selectedCustomerId]
+  );
+
+  const customerOutlets = useMemo(
+    () => (selectedCustomer?.outlets || []).filter((o) => o.is_active),
+    [selectedCustomer]
+  );
+
+  const selectedOutlet = useMemo(
+    () => customerOutlets.find((o) => o.id === selectedOutletId) ?? null,
+    [customerOutlets, selectedOutletId]
   );
 
   // Map variantId -> quantity currently in cart (for card badges)
@@ -523,9 +540,11 @@ export default function PosTerminalPage() {
 
   function handleSaleCompleted(receipt: ReceiptData, queuedOffline: boolean) {
     setCheckoutOpen(false);
+    setDocViewMode(receipt.sale_type === "WHOLESALE" ? "a4" : "thermal");
     setActiveReceipt(receipt);
     setCart([]);
     setSelectedCustomerId("");
+    setSelectedOutletId("");
     setOrderDiscountInput("0");
 
     if (queuedOffline) {
@@ -830,7 +849,15 @@ export default function PosTerminalPage() {
               <select
                 aria-label="Select customer"
                 value={selectedCustomerId}
-                onChange={(e) => setSelectedCustomerId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedCustomerId(nextId);
+                  setSelectedOutletId("");
+                  const cust = customers.find((c) => c.id === nextId);
+                  if (cust?.group_name?.toLowerCase().includes("wholesale")) {
+                    setSaleType("WHOLESALE");
+                  }
+                }}
                 className="w-full rounded-lg border border-slate-700/80 bg-slate-950 px-3 py-2 text-xs font-medium text-slate-100 outline-none focus:border-emerald-400"
               >
                 <option value="">Walk-in Customer (Default)</option>
@@ -841,6 +868,35 @@ export default function PosTerminalPage() {
                   </option>
                 ))}
               </select>
+
+              {/* Delivery Outlet / Showroom Selector when B2B customer has outlets */}
+              {customerOutlets.length > 0 && (
+                <div className="pt-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-300 mb-1">
+                    <Building2 className="h-3 w-3" />
+                    <span>Delivery Showroom / Outlet</span>
+                  </div>
+                  <select
+                    aria-label="Select delivery outlet"
+                    value={selectedOutletId}
+                    onChange={(e) => setSelectedOutletId(e.target.value)}
+                    className="w-full rounded-lg border border-emerald-500/40 bg-slate-950 px-3 py-2 text-xs font-medium text-emerald-100 outline-none focus:border-emerald-400"
+                  >
+                    <option value="">Head Office / Select Showroom...</option>
+                    {customerOutlets.map((outlet) => (
+                      <option key={outlet.id} value={outlet.id}>
+                        {outlet.name}
+                        {outlet.outlet_code ? ` (${outlet.outlet_code})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedOutlet?.address && (
+                    <p className="mt-1 text-[10px] text-slate-400 truncate">
+                      Addr: {selectedOutlet.address}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Hold & Resume Controls */}
@@ -1102,7 +1158,7 @@ export default function PosTerminalPage() {
         </div>
       )}
 
-      {/* Split Payment Checkout Modal */}
+      {/* Split Payment & B2B Checkout Modal */}
       {effectiveBranch && checkoutOpen && (
         <CheckoutModal
           isOpen={checkoutOpen}
@@ -1110,6 +1166,7 @@ export default function PosTerminalPage() {
           branch={effectiveBranch}
           activeShift={activeShift}
           customer={selectedCustomer}
+          selectedOutlet={selectedOutlet}
           saleType={saleType}
           items={computedLines}
           subtotal={subtotal}
@@ -1124,8 +1181,21 @@ export default function PosTerminalPage() {
         />
       )}
 
-      {/* 80mm Monochrome Thermal Receipt Modal */}
-      <ThermalReceiptModal receipt={activeReceipt} onNewSale={handleNewSale} />
+      {/* Printable Receipt / A4 Invoice / Delivery Chalan Modals */}
+      {activeReceipt && docViewMode === "thermal" && (
+        <ThermalReceiptModal
+          receipt={activeReceipt}
+          onNewSale={handleNewSale}
+          onSwitchToA4={() => setDocViewMode("a4")}
+          onSwitchToChalan={() => setDocViewMode("chalan")}
+        />
+      )}
+      {activeReceipt && docViewMode === "a4" && (
+        <A4InvoiceModal receipt={activeReceipt} onClose={handleNewSale} />
+      )}
+      {activeReceipt && docViewMode === "chalan" && (
+        <DeliveryChalanModal receipt={activeReceipt} onClose={handleNewSale} />
+      )}
     </AppShell>
   );
 }

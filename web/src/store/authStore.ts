@@ -16,6 +16,15 @@ import type {
   UserSummary,
 } from "@/types/pos";
 
+export function isSuperAdmin(
+  user: UserSummary | null,
+  staffProfile: StaffProfile | null
+): boolean {
+  if (!user) return false;
+  if (user.is_superuser) return true;
+  return staffProfile?.role === "SUPERADMIN";
+}
+
 export function canSwitchBranch(
   user: UserSummary | null,
   staffProfile: StaffProfile | null
@@ -138,7 +147,12 @@ export const useAuthStore = create<AuthState>()(
             { params: { is_active: true, page_size: 100 } }
           );
           const list = Array.isArray(data.results) ? data.results : [];
-          set({ branches: list });
+          const primaryWarehouse =
+            list.find((b) => b.branch_type === "WAREHOUSE") ?? list[0] ?? null;
+          set({
+            branches: list,
+            selectedBranch: primaryWarehouse,
+          });
           return list;
         } catch {
           return [];

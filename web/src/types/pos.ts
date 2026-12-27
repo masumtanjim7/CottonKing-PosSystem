@@ -230,6 +230,20 @@ export interface StockTransferAPI {
   updated_at: string;
 }
 
+export interface CustomerOutletAPI {
+  id: string;
+  customer: string;
+  customer_name: string;
+  name: string;
+  outlet_code: string;
+  contact_person: string;
+  phone: string;
+  address: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface CustomerAPI {
   id: string;
   name: string;
@@ -242,6 +256,7 @@ export interface CustomerAPI {
   loyalty_points: number;
   credit_balance: string;
   is_active: boolean;
+  outlets?: CustomerOutletAPI[];
 }
 
 export interface BusinessSetting {
@@ -273,6 +288,8 @@ export interface CashRegisterShift {
 
 export type SaleType = "RETAIL" | "WHOLESALE";
 
+export type DeliveryStatus = "PENDING" | "DISPATCHED" | "DELIVERED" | "RETURNED";
+
 export type PaymentMethod =
   | "CASH"
   | "CARD"
@@ -281,6 +298,14 @@ export type PaymentMethod =
   | "ROCKET"
   | "BANK_TRANSFER"
   | "DUE";
+
+export type CustomerPaymentMethod =
+  | "CASH"
+  | "BANK_TRANSFER"
+  | "CHEQUE"
+  | "BKASH"
+  | "NAGAD"
+  | "CARD";
 
 export interface SaleItemInput {
   variant: string;
@@ -298,12 +323,17 @@ export interface SalePaymentInput {
 
 export interface SaleCreatePayload {
   client_sale_uuid: string;
-  branch: string;
+  branch?: string | null;
   shift: string | null;
   customer: string | null;
+  outlet?: string | null;
   sale_type: SaleType;
   discount_amount: string;
   status: "COMPLETED" | "HOLD";
+  delivery_status?: DeliveryStatus;
+  delivery_address?: string;
+  delivered_by?: string;
+  vehicle_no?: string;
   is_offline_synced: boolean;
   sold_at: string;
   notes: string;
@@ -335,6 +365,7 @@ export interface SaleResponse {
   id: string;
   client_sale_uuid: string | null;
   invoice_number: string;
+  chalan_number: string | null;
   branch: string;
   branch_code: string;
   branch_name: string;
@@ -342,6 +373,9 @@ export interface SaleResponse {
   customer: string | null;
   customer_name: string | null;
   customer_phone: string | null;
+  outlet: string | null;
+  outlet_name: string | null;
+  outlet_code: string | null;
   cashier: string | null;
   cashier_username: string | null;
   sale_type: SaleType;
@@ -350,8 +384,13 @@ export interface SaleResponse {
   vat_amount: string;
   total_amount: string;
   paid_amount: string;
+  due_amount: string;
   change_amount: string;
   status: "COMPLETED" | "HOLD" | "VOID" | "RETURNED";
+  delivery_status: DeliveryStatus;
+  delivery_address: string;
+  delivered_by: string;
+  vehicle_no: string;
   is_offline_synced: boolean;
   has_stock_discrepancy: boolean;
   sold_at: string;
@@ -373,6 +412,7 @@ export interface SaleBatchSyncResponse {
 
 export interface ReceiptData {
   invoice_number: string;
+  chalan_number?: string | null;
   is_offline: boolean;
   client_sale_uuid: string;
   sold_at: string;
@@ -381,6 +421,11 @@ export interface ReceiptData {
   cashier_name: string;
   customer_name: string;
   customer_phone: string;
+  outlet_name?: string | null;
+  delivery_status?: DeliveryStatus;
+  delivery_address?: string;
+  delivered_by?: string;
+  vehicle_no?: string;
   sale_type: SaleType;
   items: Array<{
     sku: string;
@@ -402,11 +447,31 @@ export interface ReceiptData {
     reference_no: string;
   }>;
   paid_amount: number;
+  due_amount?: number;
   change_amount: number;
   store_name: string;
   receipt_header: string;
   receipt_footer: string;
   tax_registration_no: string;
+}
+
+export interface CustomerPaymentAPI {
+  id: string;
+  receipt_number: string;
+  customer: string;
+  customer_name: string;
+  customer_phone: string;
+  sale: string | null;
+  sale_invoice_number: string | null;
+  amount: string;
+  method: CustomerPaymentMethod;
+  reference_no: string;
+  payment_date: string;
+  notes: string;
+  received_by: number | null;
+  received_by_username: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export type ReturnType = "REFUND" | "EXCHANGE";
@@ -613,17 +678,61 @@ export interface StaffMemberAPI {
   updated_at: string;
 }
 
+export type AttendanceStatus =
+  | "PRESENT"
+  | "ABSENT"
+  | "LATE"
+  | "HALF_DAY"
+  | "LEAVE";
+
 export interface AttendanceAPI {
   id: string;
   staff: string;
   staff_name: string;
   staff_employee_code: string | null;
-  branch: string;
-  branch_detail: BranchSummary;
+  branch: string | null;
+  branch_detail: BranchSummary | null;
   date: string;
-  check_in: string;
+  status: AttendanceStatus;
+  check_in: string | null;
   check_out: string | null;
   notes: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface AttendanceDayCell {
+  id: string;
+  status: AttendanceStatus;
+  check_in: string | null;
+  check_out: string | null;
+  notes: string;
+}
+
+export interface AttendanceMonthSummary {
+  present: number;
+  absent: number;
+  late: number;
+  half_day: number;
+  leave: number;
+}
+
+export interface AttendanceSheetEmployeeRow {
+  staff_id: string;
+  staff_name: string;
+  username: string;
+  employee_code: string | null;
+  role: StaffRole;
+  branch_code: string | null;
+  days: Record<string, AttendanceDayCell>;
+  summary: AttendanceMonthSummary;
+}
+
+export interface AttendanceSheetResponse {
+  month: string;
+  year: number;
+  month_number: number;
+  days_in_month: number;
+  dates: string[];
+  employees: AttendanceSheetEmployeeRow[];
 }

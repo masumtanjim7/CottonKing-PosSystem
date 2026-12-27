@@ -6,7 +6,6 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   ArrowLeftRight,
   BookOpen,
-  Building2,
   ChevronLeft,
   ChevronRight,
   Crown,
@@ -21,12 +20,13 @@ import {
   ShoppingCart,
   UserCog,
   Users,
+  Warehouse,
   Wifi,
   WifiOff,
   X,
 } from "lucide-react";
 
-import { canSwitchBranch, useAuthStore } from "@/store/authStore";
+import { isSuperAdmin, useAuthStore } from "@/store/authStore";
 import type { StaffRole } from "@/types/pos";
 
 interface NavItem {
@@ -88,9 +88,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
   const accessToken = useAuthStore((s) => s.accessToken);
   const user = useAuthStore((s) => s.user);
   const staffProfile = useAuthStore((s) => s.staffProfile);
-  const branches = useAuthStore((s) => s.branches);
   const selectedBranch = useAuthStore((s) => s.selectedBranch);
-  const setSelectedBranch = useAuthStore((s) => s.setSelectedBranch);
   const fetchMe = useAuthStore((s) => s.fetchMe);
   const fetchBranches = useAuthStore((s) => s.fetchBranches);
   const logout = useAuthStore((s) => s.logout);
@@ -118,21 +116,15 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
     router.replace("/login");
   }
 
-  function handleBranchChange(branchId: string) {
-    if (!branchId) {
-      setSelectedBranch(null);
-      return;
-    }
-    const found = branches.find((b) => b.id === branchId) || null;
-    setSelectedBranch(found);
-  }
-
-  const isAdminUser = canSwitchBranch(user, staffProfile);
+  const superAdmin = isSuperAdmin(user, staffProfile);
   const displayName =
     user && (user.first_name || user.last_name)
       ? `${user.first_name} ${user.last_name}`.trim()
       : user?.username || "Staff";
   const role: StaffRole = staffProfile?.role || "CASHIER";
+  const warehouseLabel = selectedBranch
+    ? `${selectedBranch.name} (${selectedBranch.code})`
+    : "CottonKing Main Warehouse";
 
   const activeNav = NAV_ITEMS.find(
     (item) => pathname === item.href || pathname.startsWith(`${item.href}/`)
@@ -212,6 +204,8 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
         <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
+            const navLabel =
+              item.href === "/staff" && !superAdmin ? "Staff Directory" : item.label;
             const isActive =
               pathname === item.href || pathname.startsWith(`${item.href}/`);
             return (
@@ -219,7 +213,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
                 key={item.href}
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
-                title={collapsed ? item.label : undefined}
+                title={collapsed ? navLabel : undefined}
                 className={`group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                   isActive
                     ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 shadow-sm"
@@ -233,7 +227,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
                       : "text-slate-400 group-hover:text-slate-200"
                   }`}
                 />
-                {!collapsed && <span className="truncate">{item.label}</span>}
+                {!collapsed && <span className="truncate">{navLabel}</span>}
               </Link>
             );
           })}
@@ -279,36 +273,12 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
-            {/* Branch Selector */}
-            <div className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/90 px-2.5 py-1.5">
-              <Building2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-              {isAdminUser ? (
-                <select
-                  aria-label="Select branch"
-                  value={selectedBranch?.id || ""}
-                  onChange={(e) => handleBranchChange(e.target.value)}
-                  className="bg-transparent text-xs font-medium text-slate-100 outline-none cursor-pointer pr-1 max-w-[150px] sm:max-w-[210px]"
-                >
-                  <option value="" className="bg-slate-900 text-slate-100">
-                    All Branches
-                  </option>
-                  {branches.map((branch) => (
-                    <option
-                      key={branch.id}
-                      value={branch.id}
-                      className="bg-slate-900 text-slate-100"
-                    >
-                      {branch.code} — {branch.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="text-xs font-medium text-slate-200 truncate max-w-[140px] sm:max-w-[190px]">
-                  {selectedBranch
-                    ? `${selectedBranch.code} — ${selectedBranch.name}`
-                    : "Unassigned Branch"}
-                </span>
-              )}
+            {/* Static Single-Warehouse Badge */}
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5">
+              <Warehouse className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              <span className="text-xs font-semibold text-emerald-200 truncate max-w-[160px] sm:max-w-[240px]">
+                {warehouseLabel}
+              </span>
             </div>
 
             {/* Online / Offline Badge */}

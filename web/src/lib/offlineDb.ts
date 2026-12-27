@@ -5,6 +5,7 @@ import type {
   BranchStockAPI,
   BusinessSetting,
   CustomerAPI,
+  CustomerOutletAPI,
   PaginatedResponse,
   ProductVariantAPI,
   SaleBatchSyncResponse,
@@ -34,6 +35,8 @@ export interface LocalCustomer {
   phone: string;
   group_name: string | null;
   default_discount_percent: number;
+  credit_balance: number;
+  outlets: CustomerOutletAPI[];
 }
 
 export type PendingSyncStatus = "PENDING" | "FAILED";
@@ -173,6 +176,8 @@ export async function syncCatalogToLocal(
       phone: c.phone,
       group_name: c.group_name,
       default_discount_percent: Number(c.group_discount_percent) || 0,
+      credit_balance: Number(c.credit_balance) || 0,
+      outlets: Array.isArray(c.outlets) ? c.outlets : [],
     }));
 
     await offlineDb.transaction(

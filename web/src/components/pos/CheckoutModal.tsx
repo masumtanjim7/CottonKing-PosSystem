@@ -6,11 +6,14 @@ import {
   AlertCircle,
   Banknote,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CreditCard,
   Loader2,
   Plus,
   Smartphone,
   Trash2,
+  Truck,
   Wallet,
   WifiOff,
   X,
@@ -27,6 +30,8 @@ import type {
   BranchSummary,
   BusinessSetting,
   CashRegisterShift,
+  CustomerOutletAPI,
+  DeliveryStatus,
   PaymentMethod,
   ReceiptData,
   SaleCreatePayload,
@@ -52,6 +57,7 @@ interface PaymentDraft {
 
 const PAYMENT_METHODS: Array<{ value: PaymentMethod; label: string }> = [
   { value: "CASH", label: "Cash" },
+  { value: "BANK_TRANSFER", label: "Bank Transfer" },
   { value: "BKASH", label: "bKash" },
   { value: "NAGAD", label: "Nagad" },
   { value: "CARD", label: "Card" },
@@ -64,7 +70,8 @@ function needsReference(method: PaymentMethod): boolean {
     method === "BKASH" ||
     method === "NAGAD" ||
     method === "CARD" ||
-    method === "ROCKET"
+    method === "ROCKET" ||
+    method === "BANK_TRANSFER"
   );
 }
 
@@ -74,6 +81,7 @@ interface CheckoutModalProps {
   branch: BranchSummary;
   activeShift: CashRegisterShift | null;
   customer: LocalCustomer | null;
+  selectedOutlet: CustomerOutletAPI | null;
   saleType: SaleType;
   items: CheckoutCartLine[];
   subtotal: number;
@@ -93,6 +101,7 @@ export default function CheckoutModal({
   branch,
   activeShift,
   customer,
+  selectedOutlet,
   saleType,
   items,
   subtotal,
@@ -105,34 +114,44 @@ export default function CheckoutModal({
   isOnline,
   onSaleCompleted,
 }: CheckoutModalProps) {
+  const isB2BEligible = saleType === "WHOLESALE" || Boolean(customer);
+
   const [payments, setPayments] = useState<PaymentDraft[]>(() => [
     {
       id: "pay-1",
-      method: "CASH",
+      method: saleType === "WHOLESALE" ? "BANK_TRANSFER" : "CASH",
       amount: grandTotal.toFixed(2),
       reference_no: "",
     },
   ]);
+
+  // Collapsible B2B Delivery / Chalan Info
+  const [deliveryOpen, setDeliveryOpen] = useState(
+    saleType === "WHOLESALE" || Boolean(selectedOutlet)
+  );
+  const [deliveryStatus, setDeliveryStatus] = useState<DeliveryStatus>(
+    saleType === "WHOLESALE" ? "PENDING" : "DELIVERED"
+  );
+  const [deliveryAddress, setDeliveryAddress] = useState(
+    selectedOutlet?.address || ""
+  );
+  const [deliveredBy, setDeliveredBy] = useState("");
+  const [vehicleNo, setVehicleNo] = useState("");
+
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  const totalTendered = payments.reduce((acc, p) => {
+  const nonDuePaidNow = payments.reduce((acc, p) => {
+    if (p.method === "DUE") return acc;
     const val = Number(p.amount);
     return acc + (Number.isFinite(val) && val > 0 ? val : 0);
   }, 0);
 
-  const dueMethodTotal = payments.reduce((acc, p) => {
-    if (p.method !== "DUE") return acc;
-    const val = Number(p.amount);
-    return acc + (Number.isFinite(val) && val > 0 ? val : 0);
-  }, 0);
-
-  const nonDuePaid = totalTendered - dueMethodTotal;
-  const remaining = Math.max(0, grandTotal - totalTendered);
-  const changeDue = Math.max(0, nonDuePaid - Math.max(0, grandTotal - dueMethodTotal));
+  const dueBalance = Math.max(0, grandTotal - nonDuePaidNow);
+  const changeDue = Math.max(0, nonDuePaidNow - grandTotal);
 
   function updatePayment(id: string, patch: Partial<PaymentDraft>) {
     setPayments((prev) =>
@@ -141,20 +160,21 @@ export default function CheckoutModal({
   }
 
   function addSplitPayment() {
-    const rem = Math.max(0, grandTotal - totalTendered);
     setPayments((prev) => [
       ...prev,
       {
         id: `pay-${Date.now()}`,
         method: "BKASH",
-        amount: rem > 0 ? rem.toFixed(2) : "",
+        amount: dueBalance > 0 ? dueBalance.toFixed(2) : "",
         reference_no: "",
       },
     ]);
   }
 
   function removePayment(id: string) {
-    setPayments((prev) => (prev.length > 1 ? prev.filter((p) => p.id !== id) : prev));
+    setPayments((prev) =>
+      prev.length > 1 ? prev.filter((p) => p.id !== id) : prev
+    );
   }
 
   function applyQuickCash(amount: number) {
@@ -177,15 +197,32 @@ export default function CheckoutModal({
     });
   }
 
+  function applyFullDue() {
+    setPayments([
+      {
+        id: `pay-${Date.now()}`,
+        method: "DUE",
+        amount: grandTotal.toFixed(2),
+        reference_no: "",
+      },
+    ]);
+  }
+
   function buildReceipt(
     clientSaleUuid: string,
     invoiceNumber: string,
+    chalanNumber: string | null,
     isOffline: boolean,
     soldAt: string,
-    parsedPayments: Array<{ method: PaymentMethod; amount: number; reference_no: string }>
+    parsedPayments: Array<{
+      method: PaymentMethod;
+      amount: number;
+      reference_no: string;
+    }>
   ): ReceiptData {
     return {
       invoice_number: invoiceNumber,
+      chalan_number: chalanNumber,
       is_offline: isOffline,
       client_sale_uuid: clientSaleUuid,
       sold_at: soldAt,
@@ -194,6 +231,11 @@ export default function CheckoutModal({
       cashier_name: cashierName,
       customer_name: customer?.name || "Walk-in Customer",
       customer_phone: customer?.phone || "",
+      outlet_name: selectedOutlet?.name || null,
+      delivery_status: deliveryStatus,
+      delivery_address: deliveryAddress.trim() || selectedOutlet?.address || "",
+      delivered_by: deliveredBy.trim(),
+      vehicle_no: vehicleNo.trim(),
       sale_type: saleType,
       items: items.map((line) => ({
         sku: line.variant.sku,
@@ -216,12 +258,14 @@ export default function CheckoutModal({
       vat_amount: vatTotal,
       total_amount: grandTotal,
       payments: parsedPayments,
-      paid_amount: nonDuePaid,
+      paid_amount: nonDuePaidNow,
+      due_amount: dueBalance,
       change_amount: changeDue,
       store_name: businessSetting?.company_name || "CottonKing",
       receipt_header: businessSetting?.receipt_header || "",
       receipt_footer:
-        businessSetting?.receipt_footer || "Thank you for shopping at CottonKing!",
+        businessSetting?.receipt_footer ||
+        "Thank you for partnering with CottonKing!",
       tax_registration_no: businessSetting?.tax_registration_no || "",
     };
   }
@@ -238,34 +282,48 @@ export default function CheckoutModal({
       }))
       .filter((p) => Number.isFinite(p.amount) && p.amount > 0);
 
-    if (validPayments.length === 0) {
-      setError("Enter at least one valid payment amount.");
-      return;
-    }
-
-    if (totalTendered + 0.009 < grandTotal) {
+    // For non-B2B walk-in (no customer), require full payment
+    if (!customer && dueBalance > 0.009) {
       setError(
-        `Tendered amount is short by ${formatBDT(remaining)}. Add a split payment or select Customer Due.`
+        `Short by ${formatBDT(dueBalance)}. Select a B2B/registered customer to leave a due balance, or pay in full.`
       );
       return;
     }
 
-    if (dueMethodTotal > 0 && !customer) {
-      setError("Please select a registered customer to record a DUE balance.");
+    if (validPayments.length === 0 && !customer) {
+      setError("Enter at least one valid payment amount.");
       return;
     }
 
     const clientSaleUuid = crypto.randomUUID();
     const soldAtIso = new Date().toISOString();
 
+    // Ensure DUE line is recorded if client is paying partial / zero upfront
+    const apiPayments = [...validPayments];
+    const explicitDue = apiPayments
+      .filter((p) => p.method === "DUE")
+      .reduce((acc, p) => acc + p.amount, 0);
+    if (customer && dueBalance > 0.009 && explicitDue < dueBalance - 0.009) {
+      apiPayments.push({
+        method: "DUE",
+        amount: Math.max(0, dueBalance - explicitDue),
+        reference_no: "",
+      });
+    }
+
     const payload: SaleCreatePayload = {
       client_sale_uuid: clientSaleUuid,
       branch: branch.id,
       shift: activeShift?.id ?? null,
       customer: customer?.id ?? null,
+      outlet: selectedOutlet?.id ?? null,
       sale_type: saleType,
       discount_amount: orderDiscount.toFixed(2),
       status: "COMPLETED",
+      delivery_status: deliveryStatus,
+      delivery_address: deliveryAddress.trim() || selectedOutlet?.address || "",
+      delivered_by: deliveredBy.trim(),
+      vehicle_no: vehicleNo.trim(),
       is_offline_synced: !isOnline,
       sold_at: soldAtIso,
       notes: notes.trim(),
@@ -276,7 +334,7 @@ export default function CheckoutModal({
         discount_amount: line.lineDiscount.toFixed(2),
         vat_amount: line.vatAmount.toFixed(2),
       })),
-      payments: validPayments.map((p) => ({
+      payments: apiPayments.map((p) => ({
         method: p.method,
         amount: p.amount.toFixed(2),
         reference_no: p.reference_no,
@@ -285,7 +343,6 @@ export default function CheckoutModal({
 
     setSubmitting(true);
 
-    // Offline path: queue directly in IndexedDB
     if (!isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) {
       try {
         await queueOfflineSale(payload);
@@ -293,9 +350,10 @@ export default function CheckoutModal({
         const receipt = buildReceipt(
           clientSaleUuid,
           offlineRef,
+          `CH-OFF-${clientSaleUuid.slice(0, 6).toUpperCase()}`,
           true,
           soldAtIso,
-          validPayments
+          apiPayments
         );
         onSaleCompleted(receipt, true);
       } catch {
@@ -306,7 +364,6 @@ export default function CheckoutModal({
       return;
     }
 
-    // Online path: POST /transactions/sales/, falling back to Dexie if network drops
     try {
       const { data } = await api.post<SaleResponse>(
         "/transactions/sales/",
@@ -315,14 +372,14 @@ export default function CheckoutModal({
       const receipt = buildReceipt(
         clientSaleUuid,
         data.invoice_number,
+        data.chalan_number,
         false,
         data.sold_at || soldAtIso,
-        validPayments
+        apiPayments
       );
       onSaleCompleted(receipt, false);
     } catch (err) {
       const axiosErr = err as AxiosError<{ detail?: string }>;
-      // Network failure (no HTTP response) -> queue offline seamlessly
       if (!axiosErr.response) {
         try {
           await queueOfflineSale(payload);
@@ -330,9 +387,10 @@ export default function CheckoutModal({
           const receipt = buildReceipt(
             clientSaleUuid,
             offlineRef,
+            `CH-OFF-${clientSaleUuid.slice(0, 6).toUpperCase()}`,
             true,
             soldAtIso,
-            validPayments
+            apiPayments
           );
           onSaleCompleted(receipt, true);
           return;
@@ -358,11 +416,14 @@ export default function CheckoutModal({
         <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
           <div>
             <h2 className="text-lg font-bold text-white">
-              Split Payment Checkout
+              {saleType === "WHOLESALE"
+                ? "B2B Wholesale Checkout & Chalan"
+                : "Split Payment Checkout"}
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
               {items.length} line item{items.length !== 1 ? "s" : ""} &bull;{" "}
-              {branch.code} &bull; {saleType}
+              {customer ? customer.name : "Walk-in"}
+              {selectedOutlet ? ` → ${selectedOutlet.name}` : ""}
             </p>
           </div>
           <button
@@ -378,13 +439,12 @@ export default function CheckoutModal({
           onSubmit={handleConfirmCheckout}
           className="flex-1 overflow-y-auto p-6 space-y-5"
         >
-          {/* Offline Notice */}
           {!isOnline && (
             <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
               <WifiOff className="h-4 w-4 text-amber-400 shrink-0" />
               <span>
-                You are offline. Completing checkout will save the invoice in
-                IndexedDB and auto-sync when connectivity returns.
+                Offline mode: Invoice &amp; Chalan will be queued in IndexedDB
+                and auto-synced online.
               </span>
             </div>
           )}
@@ -396,7 +456,7 @@ export default function CheckoutModal({
             </div>
           )}
 
-          {/* Payable Summary Banner */}
+          {/* Paid Now vs Due Balance Summary */}
           <div className="grid grid-cols-3 gap-3 rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
             <div>
               <p className="text-[11px] uppercase tracking-wider text-slate-400">
@@ -408,32 +468,36 @@ export default function CheckoutModal({
             </div>
             <div>
               <p className="text-[11px] uppercase tracking-wider text-slate-400">
-                Tendered
+                Paid Now
               </p>
               <p className="mt-1 font-mono text-xl font-bold text-emerald-400">
-                {formatBDT(totalTendered)}
+                {formatBDT(nonDuePaidNow)}
               </p>
             </div>
             <div>
               <p className="text-[11px] uppercase tracking-wider text-slate-400">
-                {remaining > 0 ? "Remaining" : "Change Due"}
+                {dueBalance > 0 ? "Due Balance" : "Change Due"}
               </p>
               <p
                 className={`mt-1 font-mono text-xl font-bold ${
-                  remaining > 0 ? "text-amber-400" : "text-sky-400"
+                  dueBalance > 0 ? "text-amber-400" : "text-sky-400"
                 }`}
               >
-                {formatBDT(remaining > 0 ? remaining : changeDue)}
+                {formatBDT(dueBalance > 0 ? dueBalance : changeDue)}
               </p>
             </div>
           </div>
 
-          {/* Quick Cash Denominations */}
+          {/* Quick Cash & B2B Full Due Buttons */}
           <div>
             <p className="text-xs font-medium text-slate-400 mb-2">
-              Quick Cash Tenders
+              Quick Tenders
             </p>
-            <div className="grid grid-cols-4 gap-2">
+            <div
+              className={`grid gap-2 ${
+                isB2BEligible ? "grid-cols-5" : "grid-cols-4"
+              }`}
+            >
               {[500, 1000, 2000].map((denom) => (
                 <button
                   key={denom}
@@ -451,6 +515,15 @@ export default function CheckoutModal({
               >
                 Exact
               </button>
+              {isB2BEligible && (
+                <button
+                  type="button"
+                  onClick={applyFullDue}
+                  className="rounded-xl border border-amber-500/40 bg-amber-500/15 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 transition cursor-pointer"
+                >
+                  Full Due
+                </button>
+              )}
             </div>
           </div>
 
@@ -476,7 +549,7 @@ export default function CheckoutModal({
                 className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2.5"
               >
                 <div className="grid grid-cols-12 gap-2 items-center">
-                  <div className="col-span-5 relative">
+                  <div className="col-span-5">
                     <select
                       value={payment.method}
                       onChange={(e) =>
@@ -502,7 +575,6 @@ export default function CheckoutModal({
                       type="number"
                       step="0.01"
                       min="0"
-                      required
                       value={payment.amount}
                       onChange={(e) =>
                         updatePayment(payment.id, { amount: e.target.value })
@@ -535,13 +607,92 @@ export default function CheckoutModal({
                           reference_no: e.target.value,
                         })
                       }
-                      placeholder={`${payment.method} Transaction ID / Last 4 digits (optional)`}
+                      placeholder={`${payment.method} Transaction / Reference No (optional)`}
                       className="w-full rounded-lg border border-slate-800 bg-slate-900/90 pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 outline-none focus:border-emerald-400"
                     />
                   </div>
                 )}
               </div>
             ))}
+          </div>
+
+          {/* Collapsible Delivery / Chalan Info */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setDeliveryOpen((prev) => !prev)}
+              className="w-full flex items-center justify-between px-4 py-3 text-xs font-semibold text-slate-200 hover:bg-slate-900/80 transition cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Truck className="h-4 w-4 text-emerald-400" />
+                <span>Delivery / Chalan Details (Optional)</span>
+              </span>
+              {deliveryOpen ? (
+                <ChevronUp className="h-4 w-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-slate-400" />
+              )}
+            </button>
+
+            {deliveryOpen && (
+              <div className="border-t border-slate-800 p-4 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Delivery Status
+                    </label>
+                    <select
+                      value={deliveryStatus}
+                      onChange={(e) =>
+                        setDeliveryStatus(e.target.value as DeliveryStatus)
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                    >
+                      <option value="PENDING">Pending</option>
+                      <option value="DISPATCHED">Dispatched</option>
+                      <option value="DELIVERED">Delivered</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Delivered By
+                    </label>
+                    <input
+                      type="text"
+                      value={deliveredBy}
+                      onChange={(e) => setDeliveredBy(e.target.value)}
+                      placeholder="Driver / Staff name"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Vehicle No
+                    </label>
+                    <input
+                      type="text"
+                      value={vehicleNo}
+                      onChange={(e) => setVehicleNo(e.target.value)}
+                      placeholder="DM-TA-11-4520"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                    Delivery / Showroom Address
+                  </label>
+                  <input
+                    type="text"
+                    value={deliveryAddress}
+                    onChange={(e) => setDeliveryAddress(e.target.value)}
+                    placeholder="Auto-filled from selected outlet or enter address"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Order Notes */}
@@ -553,12 +704,12 @@ export default function CheckoutModal({
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Gift pack, exchange note, etc."
+              placeholder="PO reference, carton count, special instructions..."
               className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2 text-xs text-slate-200 placeholder:text-slate-500 outline-none focus:border-emerald-400"
             />
           </div>
 
-          {/* Payment method icon strip */}
+          {/* Footer Submit */}
           <div className="flex items-center justify-between border-t border-slate-800 pt-4">
             <div className="hidden sm:flex items-center gap-3 text-[11px] text-slate-500">
               <span className="inline-flex items-center gap-1">
@@ -568,10 +719,10 @@ export default function CheckoutModal({
                 <Smartphone className="h-3.5 w-3.5" /> MFS
               </span>
               <span className="inline-flex items-center gap-1">
-                <CreditCard className="h-3.5 w-3.5" /> Card
+                <CreditCard className="h-3.5 w-3.5" /> Bank/Card
               </span>
               <span className="inline-flex items-center gap-1">
-                <Wallet className="h-3.5 w-3.5" /> Due
+                <Wallet className="h-3.5 w-3.5" /> B2B Due
               </span>
             </div>
 
@@ -586,7 +737,7 @@ export default function CheckoutModal({
               </button>
               <button
                 type="submit"
-                disabled={submitting || remaining > 0.009}
+                disabled={submitting || (!customer && dueBalance > 0.009)}
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 px-5 py-2.5 text-xs font-bold text-slate-950 shadow-lg shadow-emerald-950/50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 {submitting ? (

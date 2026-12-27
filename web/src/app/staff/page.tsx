@@ -1,16 +1,14 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { FormEvent, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   AlertCircle,
-  CalendarClock,
+  CalendarDays,
   CheckCircle2,
-  Clock,
+  ClipboardCheck,
   Edit3,
   KeyRound,
   Loader2,
-  LogIn,
-  LogOut,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -20,20 +18,30 @@ import {
 
 import AppShell from "@/components/layout/AppShell";
 import api, { extractApiError, fetchAllPages } from "@/lib/api";
-import { useAuthStore } from "@/store/authStore";
+import { isSuperAdmin, useAuthStore } from "@/store/authStore";
 import type {
-  AttendanceAPI,
-  PaginatedResponse,
+  AttendanceSheetResponse,
+  AttendanceStatus,
   StaffMemberAPI,
   StaffRole,
 } from "@/types/pos";
 
-type StaffTab = "directory" | "attendance";
+type StaffTab = "directory" | "attendance-sheet";
 
 interface ToastState {
   id: number;
   message: string;
   tone: "success" | "error";
+}
+
+interface BulkAttendanceRow {
+  staff_id: string;
+  staff_name: string;
+  role: StaffRole;
+  status: AttendanceStatus;
+  check_in_time: string;
+  check_out_time: string;
+  notes: string;
 }
 
 const STAFF_ROLES: StaffRole[] = [
@@ -52,6 +60,37 @@ const ROLE_STYLES: Record<StaffRole, string> = {
   CASHIER: "border-slate-600/60 bg-slate-800 text-slate-200",
 };
 
+const ATT_STATUS_META: Record<
+  AttendanceStatus,
+  { short: string; label: string; pill: string }
+> = {
+  PRESENT: {
+    short: "P",
+    label: "Present",
+    pill: "bg-emerald-500/20 text-emerald-300 border-emerald-500/40",
+  },
+  ABSENT: {
+    short: "A",
+    label: "Absent",
+    pill: "bg-rose-500/20 text-rose-300 border-rose-500/40",
+  },
+  LATE: {
+    short: "L",
+    label: "Late",
+    pill: "bg-amber-500/20 text-amber-300 border-amber-500/40",
+  },
+  HALF_DAY: {
+    short: "H",
+    label: "Half Day",
+    pill: "bg-sky-500/20 text-sky-300 border-sky-500/40",
+  },
+  LEAVE: {
+    short: "LV",
+    label: "Leave",
+    pill: "bg-purple-500/20 text-purple-300 border-purple-500/40",
+  },
+};
+
 function todayIso(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -68,44 +107,58 @@ function getServerToday(): string {
   return "";
 }
 
-function formatDuration(checkIn: string, checkOut: string | null): string {
-  if (!checkOut) return "On Duty";
-  const diffMs = new Date(checkOut).getTime() - new Date(checkIn).getTime();
-  if (!Number.isFinite(diffMs) || diffMs < 0) return "—";
-  const totalMinutes = Math.floor(diffMs / 60000);
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  return `${hours}h ${mins}m`;
+function extractTimeHHMM(isoDt: string | null | undefined): string {
+  if (!isoDt) return "";
+  const dt = new Date(isoDt);
+  if (Number.isNaN(dt.getTime())) return "";
+  return `${String(dt.getHours()).padStart(2, "0")}:${String(
+    dt.getMinutes()
+  ).padStart(2, "0")}`;
+}
+
+function combineDateAndTime(dateStr: string, timeStr: string): string | null {
+  if (!timeStr.trim()) return null;
+  const dt = new Date(`${dateStr}T${timeStr}:00`);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString();
 }
 
 export default function StaffPage() {
   const accessToken = useAuthStore((s) => s.accessToken);
   const hasHydrated = useAuthStore((s) => s.hasHydrated);
-  const branches = useAuthStore((s) => s.branches);
+  const user = useAuthStore((s) => s.user);
+  const staffProfile = useAuthStore((s) => s.staffProfile);
   const selectedBranch = useAuthStore((s) => s.selectedBranch);
-  const currentStaffProfile = useAuthStore((s) => s.staffProfile);
 
-  const [activeTab, setActiveTab] = useState<StaffTab>("directory");
-  const [refreshing, setRefreshing] = useState(false);
+  const superAdmin = isSuperAdmin(user, staffProfile);
+
   const clientToday = useSyncExternalStore(
     emptySubscribe,
     getClientToday,
     getServerToday
   );
 
+  const [activeTab, setActiveTab] = useState<StaffTab>("directory");
+  const [refreshing, setRefreshing] = useState(false);
+
   // Staff Directory state
   const [staffList, setStaffList] = useState<StaffMemberAPI[]>([]);
   const [staffLoading, setStaffLoading] = useState(true);
   const [staffAccessDenied, setStaffAccessDenied] = useState(false);
 
-  // Attendance Logs state
-  const [attendanceLogs, setAttendanceLogs] = useState<AttendanceAPI[]>([]);
-  const [todayMyAttendance, setTodayMyAttendance] =
-    useState<AttendanceAPI | null>(null);
-  const [attendanceLoading, setAttendanceLoading] = useState(false);
-  const [attBranchFilter, setAttBranchFilter] = useState("");
-  const [attDateFilter, setAttDateFilter] = useState("");
-  const [checkingAction, setCheckingAction] = useState(false);
+  // SuperAdmin Monthly Attendance Sheet state
+  const [customMonth, setCustomMonth] = useState<string | null>(null);
+  const selectedMonth =
+    customMonth ?? (clientToday ? clientToday.slice(0, 7) : "");
+  const [sheet, setSheet] = useState<AttendanceSheetResponse | null>(null);
+  const [sheetLoading, setSheetLoading] = useState(false);
+
+  // Bulk Mark Daily Attendance Modal
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkDate, setBulkDate] = useState("");
+  const [bulkRows, setBulkRows] = useState<BulkAttendanceRow[]>([]);
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkError, setBulkError] = useState<string | null>(null);
 
   // Add / Edit Staff Modal
   const [staffModalOpen, setStaffModalOpen] = useState(false);
@@ -116,7 +169,6 @@ export default function StaffPage() {
   const [fLastName, setFLastName] = useState("");
   const [fEmail, setFEmail] = useState("");
   const [fRole, setFRole] = useState<StaffRole>("CASHIER");
-  const [fBranch, setFBranch] = useState("");
   const [fPhone, setFPhone] = useState("");
   const [fEmpCode, setFEmpCode] = useState("");
   const [fPosPin, setFPosPin] = useState("");
@@ -143,7 +195,8 @@ export default function StaffPage() {
       setStaffList(list);
       setStaffAccessDenied(false);
     } catch (err) {
-      const status = (err as { response?: { status?: number } })?.response?.status;
+      const status = (err as { response?: { status?: number } })?.response
+        ?.status;
       if (status === 403) {
         setStaffAccessDenied(true);
       } else {
@@ -152,34 +205,14 @@ export default function StaffPage() {
     }
   }, [showToast]);
 
-  const loadMyTodayAttendance = useCallback(async () => {
-    if (!currentStaffProfile?.id) return;
-    try {
-      const { data } = await api.get<PaginatedResponse<AttendanceAPI>>(
-        "/core/attendance/",
-        {
-          params: {
-            staff: currentStaffProfile.id,
-            date: todayIso(),
-          },
-        }
-      );
-      setTodayMyAttendance(data.results?.[0] ?? null);
-    } catch {
-      // ignore
-    }
-  }, [currentStaffProfile?.id]);
-
-  const loadAttendanceLogs = useCallback(async () => {
-    const params: Record<string, string> = {};
-    if (attBranchFilter) params.branch = attBranchFilter;
-    if (attDateFilter) params.date = attDateFilter;
-    const { data } = await api.get<PaginatedResponse<AttendanceAPI>>(
-      "/core/attendance/",
-      { params }
+  const loadAttendanceSheet = useCallback(async () => {
+    if (!superAdmin || !selectedMonth) return;
+    const { data } = await api.get<AttendanceSheetResponse>(
+      "/core/attendance/sheet/",
+      { params: { month: selectedMonth } }
     );
-    setAttendanceLogs(data.results || []);
-  }, [attBranchFilter, attDateFilter]);
+    setSheet(data);
+  }, [superAdmin, selectedMonth]);
 
   useEffect(() => {
     if (!hasHydrated || !accessToken) return;
@@ -193,7 +226,8 @@ export default function StaffPage() {
       })
       .catch((err) => {
         if (!active) return;
-        const status = (err as { response?: { status?: number } })?.response?.status;
+        const status = (err as { response?: { status?: number } })?.response
+          ?.status;
         if (status === 403) {
           setStaffAccessDenied(true);
         } else {
@@ -213,103 +247,147 @@ export default function StaffPage() {
   }, [hasHydrated, accessToken, showToast]);
 
   useEffect(() => {
-    if (!hasHydrated || !accessToken || !currentStaffProfile?.id) return;
+    if (
+      !hasHydrated ||
+      !accessToken ||
+      !superAdmin ||
+      activeTab !== "attendance-sheet" ||
+      !selectedMonth
+    ) {
+      return;
+    }
     let active = true;
 
     api
-      .get<PaginatedResponse<AttendanceAPI>>("/core/attendance/", {
-        params: { staff: currentStaffProfile.id, date: todayIso() },
+      .get<AttendanceSheetResponse>("/core/attendance/sheet/", {
+        params: { month: selectedMonth },
       })
       .then(({ data }) => {
-        if (active) setTodayMyAttendance(data.results?.[0] ?? null);
-      })
-      .catch(() => {
-        // ignore
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [hasHydrated, accessToken, currentStaffProfile?.id]);
-
-  useEffect(() => {
-    if (!hasHydrated || !accessToken || activeTab !== "attendance") return;
-    let active = true;
-    const params: Record<string, string> = {};
-    if (attBranchFilter) params.branch = attBranchFilter;
-    if (attDateFilter) params.date = attDateFilter;
-
-    api
-      .get<PaginatedResponse<AttendanceAPI>>("/core/attendance/", { params })
-      .then(({ data }) => {
-        if (active) setAttendanceLogs(data.results || []);
+        if (active) setSheet(data);
       })
       .catch((err) => {
         if (active) {
           showToast(
-            extractApiError(err, "Failed to load attendance logs."),
+            extractApiError(err, "Failed to load monthly attendance sheet."),
             "error"
           );
         }
       })
       .finally(() => {
-        if (active) setAttendanceLoading(false);
+        if (active) setSheetLoading(false);
       });
 
     return () => {
       active = false;
     };
-  }, [hasHydrated, accessToken, activeTab, attBranchFilter, attDateFilter, showToast]);
+  }, [hasHydrated, accessToken, superAdmin, activeTab, selectedMonth, showToast]);
 
   async function handleRefresh() {
     setRefreshing(true);
     try {
-      await loadMyTodayAttendance();
       if (activeTab === "directory") await loadStaff();
-      if (activeTab === "attendance") await loadAttendanceLogs();
+      if (activeTab === "attendance-sheet") await loadAttendanceSheet();
+    } catch (err) {
+      showToast(extractApiError(err, "Refresh failed."), "error");
     } finally {
       setRefreshing(false);
     }
   }
 
-  async function handleCheckIn() {
-    setCheckingAction(true);
-    try {
-      const targetBranchId =
-        currentStaffProfile?.branch?.id ||
-        selectedBranch?.id ||
-        branches[0]?.id ||
-        undefined;
-      const { data } = await api.post<AttendanceAPI>(
-        "/core/attendance/check-in/",
-        targetBranchId ? { branch: targetBranchId } : {}
-      );
-      setTodayMyAttendance(data);
-      showToast(`Checked in at ${data.branch_detail.code}.`);
-      if (activeTab === "attendance") await loadAttendanceLogs();
-    } catch (err) {
-      showToast(extractApiError(err, "Check-in failed."), "error");
-    } finally {
-      setCheckingAction(false);
-    }
+  function openBulkMarkModal(targetDate?: string) {
+    const dateToMark = targetDate || clientToday || todayIso();
+    setBulkDate(dateToMark);
+    setBulkError(null);
+
+    const employeesSource = sheet?.employees || [];
+    const rows: BulkAttendanceRow[] =
+      employeesSource.length > 0
+        ? employeesSource.map((emp) => {
+            const existing = emp.days[dateToMark];
+            return {
+              staff_id: emp.staff_id,
+              staff_name: emp.staff_name,
+              role: emp.role,
+              status: existing?.status || "PRESENT",
+              check_in_time: extractTimeHHMM(existing?.check_in) || "09:30",
+              check_out_time: extractTimeHHMM(existing?.check_out) || "",
+              notes: existing?.notes || "",
+            };
+          })
+        : staffList
+            .filter((s) => s.is_active)
+            .map((s) => ({
+              staff_id: s.id,
+              staff_name:
+                `${s.user.first_name} ${s.user.last_name}`.trim() ||
+                s.user.username,
+              role: s.role,
+              status: "PRESENT",
+              check_in_time: "09:30",
+              check_out_time: "",
+              notes: "",
+            }));
+
+    setBulkRows(rows);
+    setBulkModalOpen(true);
   }
 
-  async function handleCheckOut() {
-    setCheckingAction(true);
+  function updateBulkRow(
+    staffId: string,
+    patch: Partial<BulkAttendanceRow>
+  ) {
+    setBulkRows((prev) =>
+      prev.map((row) =>
+        row.staff_id === staffId ? { ...row, ...patch } : row
+      )
+    );
+  }
+
+  async function handleBulkSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!bulkDate || bulkRows.length === 0) return;
+    setBulkError(null);
+    setBulkSaving(true);
+
     try {
-      const { data } = await api.post<AttendanceAPI>(
-        "/core/attendance/check-out/",
-        {}
+      const entries = bulkRows.map((row) => {
+        const isAbsentOrLeave =
+          row.status === "ABSENT" || row.status === "LEAVE";
+        return {
+          staff: row.staff_id,
+          status: row.status,
+          check_in: isAbsentOrLeave
+            ? null
+            : combineDateAndTime(bulkDate, row.check_in_time),
+          check_out: isAbsentOrLeave
+            ? null
+            : combineDateAndTime(bulkDate, row.check_out_time),
+          notes: row.notes.trim(),
+        };
+      });
+
+      const { data } = await api.post<{ updated_count: number }>(
+        "/core/attendance/bulk-mark/",
+        {
+          date: bulkDate,
+          branch: selectedBranch?.id || null,
+          entries,
+        }
       );
-      setTodayMyAttendance(data);
+
+      setBulkModalOpen(false);
       showToast(
-        `Checked out. Total duration: ${formatDuration(data.check_in, data.check_out)}.`
+        `Saved attendance for ${data.updated_count} employee(s) on ${bulkDate}.`
       );
-      if (activeTab === "attendance") await loadAttendanceLogs();
+      if (bulkDate.slice(0, 7) !== selectedMonth) {
+        setCustomMonth(bulkDate.slice(0, 7));
+      } else {
+        await loadAttendanceSheet();
+      }
     } catch (err) {
-      showToast(extractApiError(err, "Check-out failed."), "error");
+      setBulkError(extractApiError(err, "Failed to submit daily attendance."));
     } finally {
-      setCheckingAction(false);
+      setBulkSaving(false);
     }
   }
 
@@ -321,7 +399,6 @@ export default function StaffPage() {
     setFLastName("");
     setFEmail("");
     setFRole("CASHIER");
-    setFBranch(selectedBranch?.id || branches[0]?.id || "");
     setFPhone("");
     setFEmpCode("");
     setFPosPin("");
@@ -338,7 +415,6 @@ export default function StaffPage() {
     setFLastName(member.user.last_name || "");
     setFEmail(member.user.email || "");
     setFRole(member.role);
-    setFBranch(member.branch || "");
     setFPhone(member.phone || "");
     setFEmpCode(member.employee_code || "");
     setFPosPin("");
@@ -371,7 +447,7 @@ export default function StaffPage() {
       last_name: fLastName.trim(),
       email: fEmail.trim(),
       role: fRole,
-      branch: fBranch || null,
+      branch: editingStaff?.branch ?? selectedBranch?.id ?? null,
       phone: fPhone.trim(),
       employee_code: fEmpCode.trim() || null,
       is_active: fActive,
@@ -396,15 +472,14 @@ export default function StaffPage() {
     }
   }
 
-  const isCurrentlyCheckedIn = useMemo(
-    () => Boolean(todayMyAttendance && !todayMyAttendance.check_out),
-    [todayMyAttendance]
-  );
-
   return (
     <AppShell
-      title="Staff & Attendance"
-      subtitle="Role-based staff accounts, quick POS PINs, and daily branch attendance tracking"
+      title={superAdmin ? "Staff & Attendance Sheet" : "Staff Directory"}
+      subtitle={
+        superAdmin
+          ? "Role-based staff accounts and SuperAdmin-only monthly attendance matrix"
+          : "CottonKing staff accounts and POS PIN management"
+      }
     >
       {/* Toast */}
       {toast && (
@@ -425,80 +500,6 @@ export default function StaffPage() {
         </div>
       )}
 
-      {/* QUICK ATTENDANCE BANNER */}
-      <div className="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-2xl border border-emerald-500/25 bg-gradient-to-r from-emerald-950/40 via-slate-900/90 to-slate-900/90 p-5">
-        <div className="flex items-start gap-3.5">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/30">
-            <Clock className="h-5 w-5 text-emerald-400" />
-          </div>
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-              My Attendance Today {clientToday ? `(${clientToday})` : ""}
-            </p>
-            {todayMyAttendance ? (
-              <p className="text-sm text-slate-200 mt-1">
-                Checked in at{" "}
-                <strong className="font-mono text-white">
-                  {new Date(todayMyAttendance.check_in).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </strong>{" "}
-                ({todayMyAttendance.branch_detail.code})
-                {todayMyAttendance.check_out ? (
-                  <>
-                    {" "}
-                    &bull; Checked out at{" "}
-                    <strong className="font-mono text-emerald-300">
-                      {new Date(todayMyAttendance.check_out).toLocaleTimeString(
-                        [],
-                        { hour: "2-digit", minute: "2-digit" }
-                      )}
-                    </strong>{" "}
-                    ({formatDuration(todayMyAttendance.check_in, todayMyAttendance.check_out)})
-                  </>
-                ) : (
-                  <span className="ml-2 inline-flex items-center rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                    ON DUTY
-                  </span>
-                )}
-              </p>
-            ) : (
-              <p className="text-sm text-slate-400 mt-1">
-                You have not checked in yet today. Click Check In to start your
-                attendance log.
-              </p>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            disabled={checkingAction || isCurrentlyCheckedIn}
-            onClick={() => void handleCheckIn()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2.5 text-xs font-bold text-slate-950 transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-          >
-            {checkingAction ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <LogIn className="h-3.5 w-3.5" />
-            )}
-            <span>Check In</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={checkingAction || !isCurrentlyCheckedIn}
-            onClick={() => void handleCheckOut()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 px-4 py-2.5 text-xs font-bold text-rose-200 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Check Out</span>
-          </button>
-        </div>
-      </div>
-
       {/* Tabs & Actions */}
       <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="inline-flex rounded-2xl border border-slate-800 bg-slate-900/80 p-1 self-start">
@@ -514,21 +515,25 @@ export default function StaffPage() {
             <UserCog className="h-3.5 w-3.5" />
             <span>Staff Directory</span>
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAttendanceLoading(true);
-              setActiveTab("attendance");
-            }}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition cursor-pointer ${
-              activeTab === "attendance"
-                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                : "text-slate-400 hover:text-slate-100 border border-transparent"
-            }`}
-          >
-            <CalendarClock className="h-3.5 w-3.5" />
-            <span>Attendance Logs</span>
-          </button>
+
+          {/* Attendance Sheet tab strictly visible to SUPERADMIN only */}
+          {superAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setSheetLoading(true);
+                setActiveTab("attendance-sheet");
+              }}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition cursor-pointer ${
+                activeTab === "attendance-sheet"
+                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                  : "text-slate-400 hover:text-slate-100 border border-transparent"
+              }`}
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              <span>Monthly Attendance Sheet</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -556,6 +561,17 @@ export default function StaffPage() {
               <span>Add Staff</span>
             </button>
           )}
+
+          {activeTab === "attendance-sheet" && superAdmin && (
+            <button
+              type="button"
+              onClick={() => openBulkMarkModal()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+            >
+              <ClipboardCheck className="h-3.5 w-3.5" />
+              <span>Mark Daily Attendance</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -574,8 +590,8 @@ export default function StaffPage() {
                 Admin Access Required
               </p>
               <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-                Only Admins and Super Admins can manage the staff directory. You
-                can still check in/out above and view your attendance logs.
+                Only Admins and Super Admins can view or manage the CottonKing
+                staff directory.
               </p>
             </div>
           ) : (
@@ -585,7 +601,7 @@ export default function StaffPage() {
                   <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     <th className="py-3 px-4">Staff Member</th>
                     <th className="py-3 px-3">Role</th>
-                    <th className="py-3 px-3">Assigned Branch</th>
+                    <th className="py-3 px-3">Warehouse / Hub</th>
                     <th className="py-3 px-3">Phone / Emp Code</th>
                     <th className="py-3 px-3">POS PIN</th>
                     <th className="py-3 px-3">Status</th>
@@ -625,7 +641,9 @@ export default function StaffPage() {
                               {member.branch_detail.name}
                             </span>
                           ) : (
-                            <span className="text-slate-500">All / Unassigned</span>
+                            <span className="text-slate-500">
+                              Main Warehouse
+                            </span>
                           )}
                         </td>
                         <td className="py-3.5 px-3 font-mono text-slate-300">
@@ -677,109 +695,161 @@ export default function StaffPage() {
         </div>
       )}
 
-      {/* TAB 2: ATTENDANCE LOGS */}
-      {activeTab === "attendance" && (
+      {/* TAB 2: SUPERADMIN-ONLY MONTHLY ATTENDANCE SHEET */}
+      {activeTab === "attendance-sheet" && !superAdmin && (
+        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-10 text-center">
+          <ShieldAlert className="mx-auto h-9 w-9 text-rose-400 mb-2" />
+          <p className="text-sm font-bold text-white">
+            SuperAdmin Access Restricted
+          </p>
+          <p className="text-xs text-rose-200 mt-1">
+            The company Monthly Attendance Sheet is restricted exclusively to
+            SuperAdmin users.
+          </p>
+        </div>
+      )}
+
+      {activeTab === "attendance-sheet" && superAdmin && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4">
-            <select
-              aria-label="Filter attendance by branch"
-              value={attBranchFilter}
-              onChange={(e) => setAttBranchFilter(e.target.value)}
-              className="rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 text-xs text-slate-200 outline-none focus:border-emerald-400"
-            >
-              <option value="">All Branches</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.code} — {b.name}
-                </option>
-              ))}
-            </select>
+          {/* Month Selector & Legend */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4">
+            <div className="flex items-center gap-3">
+              <label className="text-xs font-semibold text-slate-300">
+                Month:
+              </label>
+              <input
+                type="month"
+                value={selectedMonth}
+                onChange={(e) => {
+                  setSheetLoading(true);
+                  setCustomMonth(e.target.value);
+                }}
+                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white outline-none focus:border-emerald-400"
+              />
+              <span className="text-[11px] text-slate-400 hidden sm:inline">
+                Click any day header to bulk-mark that date
+              </span>
+            </div>
 
-            <input
-              type="date"
-              aria-label="Filter attendance by date"
-              value={attDateFilter}
-              onChange={(e) => setAttDateFilter(e.target.value)}
-              className="rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
-            />
-
-            {attDateFilter && (
-              <button
-                type="button"
-                onClick={() => setAttDateFilter("")}
-                className="text-xs text-slate-400 hover:text-white cursor-pointer"
-              >
-                Clear date
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              {(Object.keys(ATT_STATUS_META) as AttendanceStatus[]).map(
+                (st) => (
+                  <span
+                    key={st}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-semibold ${ATT_STATUS_META[st].pill}`}
+                  >
+                    <span className="font-mono">{ATT_STATUS_META[st].short}</span>
+                    <span>{ATT_STATUS_META[st].label}</span>
+                  </span>
+                )
+              )}
+            </div>
           </div>
 
+          {/* Monthly Matrix Table */}
           <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 overflow-hidden">
-            {attendanceLoading ? (
+            {sheetLoading && !sheet ? (
               <div className="p-10 flex items-center justify-center gap-2 text-sm text-slate-400">
                 <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
-                <span>Loading attendance logs...</span>
+                <span>Loading monthly attendance matrix...</span>
               </div>
-            ) : attendanceLogs.length === 0 ? (
+            ) : !sheet || sheet.employees.length === 0 ? (
               <div className="p-12 text-center text-slate-400">
-                <CalendarClock className="mx-auto h-9 w-9 text-slate-600 mb-2" />
+                <CalendarDays className="mx-auto h-9 w-9 text-slate-600 mb-2" />
                 <p className="text-sm font-medium text-slate-300">
-                  No attendance records found
+                  No active employees found for {selectedMonth}
                 </p>
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+                <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      <th className="py-3 px-4">Staff Name</th>
-                      <th className="py-3 px-3">Branch</th>
-                      <th className="py-3 px-3">Date</th>
-                      <th className="py-3 px-3">Check-In</th>
-                      <th className="py-3 px-3">Check-Out</th>
-                      <th className="py-3 px-3">Hours Worked</th>
-                      <th className="py-3 px-4">Notes</th>
+                    <tr className="border-b border-slate-800 bg-slate-950/80 text-[10px] font-semibold uppercase text-slate-400">
+                      <th className="sticky left-0 z-20 bg-slate-950 py-3 px-3 min-w-[170px] border-r border-slate-800">
+                        Employee
+                      </th>
+                      {sheet.dates.map((isoDate, idx) => (
+                        <th
+                          key={isoDate}
+                          className="py-2 px-1 text-center min-w-[30px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => openBulkMarkModal(isoDate)}
+                            title={`Mark attendance for ${isoDate}`}
+                            className="w-6 h-6 rounded hover:bg-emerald-500/20 hover:text-emerald-300 font-mono transition cursor-pointer"
+                          >
+                            {idx + 1}
+                          </button>
+                        </th>
+                      ))}
+                      <th className="py-3 px-2 text-center border-l border-slate-800 text-emerald-400">
+                        P
+                      </th>
+                      <th className="py-3 px-2 text-center text-rose-400">A</th>
+                      <th className="py-3 px-2 text-center text-amber-400">L</th>
+                      <th className="py-3 px-2 text-center text-purple-400">
+                        LV
+                      </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/80 text-xs">
-                    {attendanceLogs.map((log) => (
+                  <tbody className="divide-y divide-slate-800/70">
+                    {sheet.employees.map((emp) => (
                       <tr
-                        key={log.id}
-                        className="hover:bg-slate-800/40 transition"
+                        key={emp.staff_id}
+                        className="hover:bg-slate-800/35 transition"
                       >
-                        <td className="py-3 px-4 font-semibold text-white">
-                          {log.staff_name}
-                          {log.staff_employee_code && (
-                            <span className="ml-1.5 font-mono text-[10px] text-emerald-300">
-                              ({log.staff_employee_code})
-                            </span>
-                          )}
+                        <td className="sticky left-0 z-10 bg-slate-900 py-2.5 px-3 border-r border-slate-800">
+                          <p className="font-semibold text-white truncate max-w-[160px]">
+                            {emp.staff_name}
+                          </p>
+                          <p className="text-[10px] font-mono text-slate-400">
+                            {emp.role}
+                            {emp.employee_code ? ` • ${emp.employee_code}` : ""}
+                          </p>
                         </td>
-                        <td className="py-3 px-3 font-mono text-slate-300">
-                          {log.branch_detail.code}
+                        {sheet.dates.map((isoDate) => {
+                          const cell = emp.days[isoDate];
+                          const meta = cell
+                            ? ATT_STATUS_META[cell.status]
+                            : null;
+                          return (
+                            <td key={isoDate} className="py-2 px-0.5 text-center">
+                              {meta ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openBulkMarkModal(isoDate)}
+                                  title={`${emp.staff_name} (${isoDate}): ${meta.label}${
+                                    cell.notes ? ` — ${cell.notes}` : ""
+                                  }`}
+                                  className={`inline-flex h-6 min-w-6 items-center justify-center rounded border px-1 font-mono text-[10px] font-bold cursor-pointer ${meta.pill}`}
+                                >
+                                  {meta.short}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openBulkMarkModal(isoDate)}
+                                  title={`Mark ${isoDate}`}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-700 hover:bg-slate-800 hover:text-slate-400 cursor-pointer"
+                                >
+                                  &middot;
+                                </button>
+                              )}
+                            </td>
+                          );
+                        })}
+                        <td className="py-2 px-2 text-center font-mono font-bold text-emerald-400 border-l border-slate-800">
+                          {emp.summary.present}
                         </td>
-                        <td className="py-3 px-3 font-mono text-slate-300">
-                          {log.date}
+                        <td className="py-2 px-2 text-center font-mono font-bold text-rose-400">
+                          {emp.summary.absent}
                         </td>
-                        <td className="py-3 px-3 font-mono text-emerald-300">
-                          {new Date(log.check_in).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
+                        <td className="py-2 px-2 text-center font-mono font-bold text-amber-400">
+                          {emp.summary.late}
                         </td>
-                        <td className="py-3 px-3 font-mono text-slate-300">
-                          {log.check_out
-                            ? new Date(log.check_out).toLocaleTimeString([], {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })
-                            : "—"}
-                        </td>
-                        <td className="py-3 px-3 font-mono font-semibold text-white">
-                          {formatDuration(log.check_in, log.check_out)}
-                        </td>
-                        <td className="py-3 px-4 text-slate-400 max-w-[200px] truncate">
-                          {log.notes || "—"}
+                        <td className="py-2 px-2 text-center font-mono font-bold text-purple-400">
+                          {emp.summary.leave}
                         </td>
                       </tr>
                     ))}
@@ -787,6 +857,163 @@ export default function StaffPage() {
                 </table>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* BULK MARK DAILY ATTENDANCE MODAL (SUPERADMIN) */}
+      {bulkModalOpen && superAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-4xl rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl max-h-[92vh] overflow-hidden flex flex-col">
+            <div className="mb-4 flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  Mark Daily Attendance (Bulk)
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Update attendance status, check-in/out times, and notes for
+                  all CottonKing employees
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {bulkError && (
+              <div className="mb-3 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{bulkError}</span>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleBulkSubmit}
+              className="flex-1 overflow-hidden flex flex-col space-y-4"
+            >
+              <div className="flex items-center gap-3">
+                <label className="text-xs font-semibold text-slate-300">
+                  Attendance Date:
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={bulkDate}
+                  onChange={(e) => setBulkDate(e.target.value)}
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div className="flex-1 overflow-y-auto rounded-xl border border-slate-800">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-950 border-b border-slate-800 text-[10px] uppercase text-slate-400">
+                    <tr>
+                      <th className="py-2.5 px-3">Employee</th>
+                      <th className="py-2.5 px-2 w-36">Status</th>
+                      <th className="py-2.5 px-2 w-28">Check-In</th>
+                      <th className="py-2.5 px-2 w-28">Check-Out</th>
+                      <th className="py-2.5 px-3">Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {bulkRows.map((row) => {
+                      const disableTimes =
+                        row.status === "ABSENT" || row.status === "LEAVE";
+                      return (
+                        <tr key={row.staff_id} className="bg-slate-900/60">
+                          <td className="py-2.5 px-3">
+                            <p className="font-semibold text-white">
+                              {row.staff_name}
+                            </p>
+                            <p className="text-[10px] text-slate-400">
+                              {row.role}
+                            </p>
+                          </td>
+                          <td className="py-2.5 px-2">
+                            <select
+                              value={row.status}
+                              onChange={(e) =>
+                                updateBulkRow(row.staff_id, {
+                                  status: e.target.value as AttendanceStatus,
+                                })
+                              }
+                              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs font-semibold text-white outline-none focus:border-emerald-400"
+                            >
+                              <option value="PRESENT">Present</option>
+                              <option value="ABSENT">Absent</option>
+                              <option value="LATE">Late</option>
+                              <option value="HALF_DAY">Half Day</option>
+                              <option value="LEAVE">Leave</option>
+                            </select>
+                          </td>
+                          <td className="py-2.5 px-2">
+                            <input
+                              type="time"
+                              disabled={disableTimes}
+                              value={disableTimes ? "" : row.check_in_time}
+                              onChange={(e) =>
+                                updateBulkRow(row.staff_id, {
+                                  check_in_time: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-white disabled:opacity-35"
+                            />
+                          </td>
+                          <td className="py-2.5 px-2">
+                            <input
+                              type="time"
+                              disabled={disableTimes}
+                              value={disableTimes ? "" : row.check_out_time}
+                              onChange={(e) =>
+                                updateBulkRow(row.staff_id, {
+                                  check_out_time: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-white disabled:opacity-35"
+                            />
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <input
+                              type="text"
+                              value={row.notes}
+                              onChange={(e) =>
+                                updateBulkRow(row.staff_id, {
+                                  notes: e.target.value,
+                                })
+                              }
+                              placeholder="Optional remarks"
+                              className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-emerald-400"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setBulkModalOpen(false)}
+                  className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={bulkSaving}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-5 py-2 text-xs font-bold text-slate-950 disabled:opacity-60 cursor-pointer"
+                >
+                  {bulkSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>Save Attendance ({bulkRows.length})</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -841,7 +1068,9 @@ export default function StaffPage() {
                     minLength={6}
                     value={fPassword}
                     onChange={(e) => setFPassword(e.target.value)}
-                    placeholder={editingStaff ? "Leave blank to keep" : "Min 6 chars"}
+                    placeholder={
+                      editingStaff ? "Leave blank to keep" : "Min 6 chars"
+                    }
                     className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
                   />
                 </div>
@@ -891,20 +1120,13 @@ export default function StaffPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Assigned Branch
+                    Assigned Warehouse
                   </label>
-                  <select
-                    value={fBranch}
-                    onChange={(e) => setFBranch(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
-                  >
-                    <option value="">All / Unassigned</option>
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.code} — {b.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="w-full rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs font-medium text-emerald-300">
+                    {selectedBranch
+                      ? `${selectedBranch.code} — ${selectedBranch.name}`
+                      : "WH-01 — CottonKing Main Warehouse"}
+                  </div>
                 </div>
               </div>
 

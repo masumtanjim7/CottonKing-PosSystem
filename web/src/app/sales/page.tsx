@@ -5,19 +5,25 @@ import {
   AlertCircle,
   AlertTriangle,
   Ban,
+  Banknote,
   CheckCircle2,
   Clock,
   CloudUpload,
+  FileText,
   Loader2,
   Printer,
   ReceiptText,
   RefreshCw,
   RotateCcw,
   Search,
+  Truck,
   X,
 } from "lucide-react";
 
 import AppShell from "@/components/layout/AppShell";
+import A4InvoiceModal from "@/components/pos/A4InvoiceModal";
+import CollectPaymentModal from "@/components/pos/CollectPaymentModal";
+import DeliveryChalanModal from "@/components/pos/DeliveryChalanModal";
 import ThermalReceiptModal from "@/components/pos/ThermalReceiptModal";
 import api, { extractApiError } from "@/lib/api";
 import { formatBDT } from "@/lib/format";
@@ -26,6 +32,7 @@ import { useAuthStore } from "@/store/authStore";
 import type {
   BusinessSetting,
   CashRegisterShift,
+  DeliveryStatus,
   PaginatedResponse,
   ReceiptData,
   ReturnType,
@@ -57,6 +64,13 @@ const SALE_STATUS_STYLES: Record<SaleResponse["status"], string> = {
   RETURNED: "border-sky-500/35 bg-sky-500/15 text-sky-300",
 };
 
+const DELIVERY_STATUS_STYLES: Record<DeliveryStatus, string> = {
+  PENDING: "border-amber-500/35 bg-amber-500/15 text-amber-300",
+  DISPATCHED: "border-sky-500/35 bg-sky-500/15 text-sky-300",
+  DELIVERED: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
+  RETURNED: "border-rose-500/35 bg-rose-500/15 text-rose-300",
+};
+
 export default function SalesPage() {
   const accessToken = useAuthStore((s) => s.accessToken);
   const hasHydrated = useAuthStore((s) => s.hasHydrated);
@@ -86,8 +100,24 @@ export default function SalesPage() {
   const [shiftsLoading, setShiftsLoading] = useState(false);
   const [shiftStatusFilter, setShiftStatusFilter] = useState("");
 
-  // Modals: Reprint Receipt, Process Return, Void Sale
+  // Modals: Printable documents, Delivery update, Collect due, Return, Void
   const [receiptData, setReceiptData] = useState<ReceiptData | null>(null);
+  const [docModalType, setDocModalType] = useState<"thermal" | "a4" | "chalan">(
+    "thermal"
+  );
+
+  const [deliveryTargetSale, setDeliveryTargetSale] =
+    useState<SaleResponse | null>(null);
+  const [delStatus, setDelStatus] = useState<DeliveryStatus>("PENDING");
+  const [delBy, setDelBy] = useState("");
+  const [delVehicle, setDelVehicle] = useState("");
+  const [delAddress, setDelAddress] = useState("");
+  const [delSaving, setDelSaving] = useState(false);
+  const [delError, setDelError] = useState<string | null>(null);
+
+  const [collectDueSale, setCollectDueSale] = useState<SaleResponse | null>(
+    null
+  );
 
   const [returnTargetSale, setReturnTargetSale] = useState<SaleResponse | null>(
     null
@@ -274,9 +304,10 @@ export default function SalesPage() {
     }
   }
 
-  function openReceiptReprint(sale: SaleResponse) {
-    const mapped: ReceiptData = {
+  function mapSaleToReceipt(sale: SaleResponse): ReceiptData {
+    return {
       invoice_number: sale.invoice_number,
+      chalan_number: sale.chalan_number,
       is_offline: false,
       client_sale_uuid: sale.client_sale_uuid || sale.id,
       sold_at: sale.sold_at,
@@ -285,6 +316,11 @@ export default function SalesPage() {
       cashier_name: sale.cashier_username || "Staff",
       customer_name: sale.customer_name || "Walk-in Customer",
       customer_phone: sale.customer_phone || "",
+      outlet_name: sale.outlet_name,
+      delivery_status: sale.delivery_status,
+      delivery_address: sale.delivery_address,
+      delivered_by: sale.delivered_by,
+      vehicle_no: sale.vehicle_no,
       sale_type: sale.sale_type,
       items: sale.items.map((item) => ({
         sku: item.sku,
@@ -306,14 +342,58 @@ export default function SalesPage() {
         reference_no: p.reference_no || "",
       })),
       paid_amount: Number(sale.paid_amount) || 0,
+      due_amount: Number(sale.due_amount) || 0,
       change_amount: Number(sale.change_amount) || 0,
       store_name: businessSetting?.company_name || "CottonKing",
       receipt_header: businessSetting?.receipt_header || "",
       receipt_footer:
-        businessSetting?.receipt_footer || "Thank you for shopping at CottonKing!",
+        businessSetting?.receipt_footer || "Thank you for partnering with CottonKing!",
       tax_registration_no: businessSetting?.tax_registration_no || "",
     };
-    setReceiptData(mapped);
+  }
+
+  function openDocumentModal(
+    sale: SaleResponse,
+    type: "thermal" | "a4" | "chalan"
+  ) {
+    setDocModalType(type);
+    setReceiptData(mapSaleToReceipt(sale));
+  }
+
+  function openDeliveryModal(sale: SaleResponse) {
+    setDeliveryTargetSale(sale);
+    setDelStatus(sale.delivery_status);
+    setDelBy(sale.delivered_by || "");
+    setDelVehicle(sale.vehicle_no || "");
+    setDelAddress(sale.delivery_address || "");
+    setDelError(null);
+  }
+
+  async function handleUpdateDelivery(e: FormEvent) {
+    e.preventDefault();
+    if (!deliveryTargetSale) return;
+    setDelError(null);
+    setDelSaving(true);
+    try {
+      const { data } = await api.patch<SaleResponse>(
+        `/transactions/sales/${deliveryTargetSale.id}/delivery/`,
+        {
+          delivery_status: delStatus,
+          delivered_by: delBy.trim(),
+          vehicle_no: delVehicle.trim(),
+          delivery_address: delAddress.trim(),
+        }
+      );
+      setDeliveryTargetSale(null);
+      showToast(
+        `Updated delivery status for ${data.chalan_number || data.invoice_number} to ${data.delivery_status}.`
+      );
+      await fetchSales();
+    } catch (err) {
+      setDelError(extractApiError(err, "Failed to update delivery status."));
+    } finally {
+      setDelSaving(false);
+    }
   }
 
   function openReturnModal(sale: SaleResponse) {
@@ -550,130 +630,195 @@ export default function SalesPage() {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      <th className="py-3 px-4">Invoice &amp; Flags</th>
-                      <th className="py-3 px-3">Date / Branch</th>
-                      <th className="py-3 px-3">Customer</th>
-                      <th className="py-3 px-3">Type</th>
-                      <th className="py-3 px-3 text-right">Total</th>
-                      <th className="py-3 px-3">Status</th>
+                      <th className="py-3 px-4">Invoice &amp; Chalan</th>
+                      <th className="py-3 px-3">Date</th>
+                      <th className="py-3 px-3">Client &amp; Showroom</th>
+                      <th className="py-3 px-3 text-right">Total / Due</th>
+                      <th className="py-3 px-3">Delivery &amp; Status</th>
                       <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80 text-xs">
-                    {sales.map((sale) => (
-                      <tr
-                        key={sale.id}
-                        className="hover:bg-slate-800/40 transition"
-                      >
-                        <td className="py-3.5 px-4">
-                          <p className="font-mono font-bold text-white">
-                            {sale.invoice_number}
-                          </p>
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {sale.is_offline_synced && (
-                              <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
-                                <CloudUpload className="h-2.5 w-2.5" />
-                                Offline Synced
-                              </span>
-                            )}
-                            {sale.has_stock_discrepancy && (
-                              <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                                <AlertTriangle className="h-2.5 w-2.5" />
-                                Stock Discrepancy
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-3 text-slate-300 whitespace-nowrap">
-                          <p>
-                            {new Date(sale.sold_at).toLocaleString("en-GB", {
-                              day: "2-digit",
-                              month: "short",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </p>
-                          <p className="text-[11px] font-mono text-slate-400">
-                            {sale.branch_code} • {sale.cashier_username || "—"}
-                          </p>
-                        </td>
-                        <td className="py-3.5 px-3">
-                          <p className="font-medium text-slate-200">
-                            {sale.customer_name || "Walk-in"}
-                          </p>
-                          {sale.customer_phone && (
-                            <p className="font-mono text-[11px] text-slate-400">
-                              {sale.customer_phone}
+                    {sales.map((sale) => {
+                      const dueNum = Number(sale.due_amount) || 0;
+                      return (
+                        <tr
+                          key={sale.id}
+                          className="hover:bg-slate-800/40 transition"
+                        >
+                          <td className="py-3.5 px-4">
+                            <p className="font-mono font-bold text-white">
+                              {sale.invoice_number}
                             </p>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-3">
-                          <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-200">
-                            {sale.sale_type}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-3 text-right">
-                          <p className="font-mono font-bold text-emerald-400">
-                            {formatBDT(sale.total_amount)}
-                          </p>
-                          <p className="text-[10px] text-slate-500">
-                            {sale.items.length} item
-                            {sale.items.length !== 1 ? "s" : ""}
-                          </p>
-                        </td>
-                        <td className="py-3.5 px-3">
-                          <span
-                            className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                              SALE_STATUS_STYLES[sale.status]
-                            }`}
-                          >
-                            {sale.status}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openReceiptReprint(sale)}
-                              title="View / Reprint Receipt"
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition cursor-pointer"
-                            >
-                              <Printer className="h-3 w-3 text-emerald-400" />
-                              <span>Receipt</span>
-                            </button>
-
-                            {(sale.status === "COMPLETED" ||
-                              sale.status === "RETURNED") && (
+                            {sale.chalan_number && (
+                              <p className="font-mono text-[11px] text-sky-300 mt-0.5">
+                                {sale.chalan_number}
+                              </p>
+                            )}
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
+                                {sale.sale_type}
+                              </span>
+                              {sale.is_offline_synced && (
+                                <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                                  <CloudUpload className="h-2.5 w-2.5" />
+                                  Offline
+                                </span>
+                              )}
+                              {sale.has_stock_discrepancy && (
+                                <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                                  <AlertTriangle className="h-2.5 w-2.5" />
+                                  Discrepancy
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-3 text-slate-300 whitespace-nowrap">
+                            <p>
+                              {new Date(sale.sold_at).toLocaleString("en-GB", {
+                                day: "2-digit",
+                                month: "short",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </p>
+                            <p className="text-[11px] font-mono text-slate-400">
+                              {sale.cashier_username || "—"}
+                            </p>
+                          </td>
+                          <td className="py-3.5 px-3">
+                            <p className="font-semibold text-slate-100">
+                              {sale.customer_name || "Walk-in"}
+                            </p>
+                            {sale.outlet_name && (
+                              <p className="text-[11px] text-emerald-300 mt-0.5">
+                                {sale.outlet_name}
+                              </p>
+                            )}
+                            {sale.customer_phone && (
+                              <p className="font-mono text-[10px] text-slate-400">
+                                {sale.customer_phone}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-3 text-right">
+                            <p className="font-mono font-bold text-white">
+                              {formatBDT(sale.total_amount)}
+                            </p>
+                            {dueNum > 0 ? (
+                              <p className="font-mono text-[11px] font-semibold text-amber-300 mt-0.5">
+                                Due: {formatBDT(dueNum)}
+                              </p>
+                            ) : (
+                              <p className="text-[10px] text-emerald-400 mt-0.5">
+                                Paid in full
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-3 space-y-1">
+                            <div>
+                              <span
+                                className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                                  DELIVERY_STATUS_STYLES[sale.delivery_status]
+                                }`}
+                              >
+                                {sale.delivery_status}
+                              </span>
+                            </div>
+                            <div>
+                              <span
+                                className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                                  SALE_STATUS_STYLES[sale.status]
+                                }`}
+                              >
+                                {sale.status}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <div className="inline-flex flex-wrap justify-end items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => openReturnModal(sale)}
-                                title="Process Return / Exchange"
-                                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-sky-300 transition cursor-pointer"
+                                onClick={() => openDocumentModal(sale, "thermal")}
+                                title="Thermal Receipt"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2 py-1 text-[11px] font-semibold text-slate-200 cursor-pointer"
                               >
-                                <RotateCcw className="h-3 w-3" />
-                                <span>Return</span>
+                                <Printer className="h-3 w-3 text-emerald-400" />
+                                <span>Receipt</span>
                               </button>
-                            )}
 
-                            {sale.status === "COMPLETED" && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setVoidTargetSale(sale);
-                                  setVoidReason("");
-                                  setVoidError(null);
-                                }}
-                                title="Void Sale"
-                                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-rose-300 transition cursor-pointer"
+                                onClick={() => openDocumentModal(sale, "a4")}
+                                title="A4 B2B Invoice"
+                                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-2 py-1 text-[11px] font-semibold text-sky-300 cursor-pointer"
                               >
-                                <Ban className="h-3 w-3" />
-                                <span>Void</span>
+                                <FileText className="h-3 w-3" />
+                                <span>A4</span>
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+
+                              <button
+                                type="button"
+                                onClick={() => openDocumentModal(sale, "chalan")}
+                                title="Delivery Chalan"
+                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/35 bg-indigo-500/10 hover:bg-indigo-500/20 px-2 py-1 text-[11px] font-semibold text-indigo-300 cursor-pointer"
+                              >
+                                <Truck className="h-3 w-3" />
+                                <span>Chalan</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => openDeliveryModal(sale)}
+                                title="Update Delivery Status"
+                                className="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2 py-1 text-[11px] font-semibold text-amber-300 cursor-pointer"
+                              >
+                                Delivery
+                              </button>
+
+                              {dueNum > 0 && sale.customer && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCollectDueSale(sale)}
+                                  title="Collect Due Payment"
+                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2 py-1 text-[11px] font-bold text-slate-950 cursor-pointer"
+                                >
+                                  <Banknote className="h-3 w-3" />
+                                  <span>Collect Due</span>
+                                </button>
+                              )}
+
+                              {(sale.status === "COMPLETED" ||
+                                sale.status === "RETURNED") && (
+                                <button
+                                  type="button"
+                                  onClick={() => openReturnModal(sale)}
+                                  title="Process Return / Exchange"
+                                  className="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 p-1.5 text-sky-300 cursor-pointer"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                </button>
+                              )}
+
+                              {sale.status === "COMPLETED" && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setVoidTargetSale(sale);
+                                    setVoidReason("");
+                                    setVoidError(null);
+                                  }}
+                                  title="Void Sale"
+                                  className="rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 p-1.5 text-rose-300 cursor-pointer"
+                                >
+                                  <Ban className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -895,12 +1040,154 @@ export default function SalesPage() {
         </div>
       )}
 
-      {/* REPRINT THERMAL RECEIPT MODAL */}
-      <ThermalReceiptModal
-        receipt={receiptData}
-        onNewSale={() => setReceiptData(null)}
-        closeLabel="Close Receipt"
-      />
+      {/* PRINTABLE DOCUMENT MODALS */}
+      {receiptData && docModalType === "thermal" && (
+        <ThermalReceiptModal
+          receipt={receiptData}
+          onNewSale={() => setReceiptData(null)}
+          closeLabel="Close Receipt"
+          onSwitchToA4={() => setDocModalType("a4")}
+          onSwitchToChalan={() => setDocModalType("chalan")}
+        />
+      )}
+      {receiptData && docModalType === "a4" && (
+        <A4InvoiceModal
+          receipt={receiptData}
+          onClose={() => setReceiptData(null)}
+        />
+      )}
+      {receiptData && docModalType === "chalan" && (
+        <DeliveryChalanModal
+          receipt={receiptData}
+          onClose={() => setReceiptData(null)}
+        />
+      )}
+
+      {/* UPDATE DELIVERY STATUS MODAL */}
+      {deliveryTargetSale && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  Update Delivery Status
+                </h2>
+                <p className="text-xs font-mono text-sky-300 mt-0.5">
+                  {deliveryTargetSale.chalan_number ||
+                    deliveryTargetSale.invoice_number}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeliveryTargetSale(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {delError && (
+              <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{delError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleUpdateDelivery} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Delivery Status *
+                </label>
+                <select
+                  value={delStatus}
+                  onChange={(e) =>
+                    setDelStatus(e.target.value as DeliveryStatus)
+                  }
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                >
+                  <option value="PENDING">Pending</option>
+                  <option value="DISPATCHED">Dispatched</option>
+                  <option value="DELIVERED">Delivered</option>
+                  <option value="RETURNED">Returned</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Delivered By
+                  </label>
+                  <input
+                    type="text"
+                    value={delBy}
+                    onChange={(e) => setDelBy(e.target.value)}
+                    placeholder="Driver name"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Vehicle No
+                  </label>
+                  <input
+                    type="text"
+                    value={delVehicle}
+                    onChange={(e) => setDelVehicle(e.target.value)}
+                    placeholder="DM-TA-11-4520"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Delivery Address
+                </label>
+                <textarea
+                  rows={2}
+                  value={delAddress}
+                  onChange={(e) => setDelAddress(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeliveryTargetSale(null)}
+                  className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={delSaving}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-60 cursor-pointer"
+                >
+                  {delSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>Save Delivery Info</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* COLLECT DUE PAYMENT MODAL */}
+      {collectDueSale && collectDueSale.customer && (
+        <CollectPaymentModal
+          customerId={collectDueSale.customer}
+          customerName={collectDueSale.customer_name || "B2B Client"}
+          currentDue={Number(collectDueSale.due_amount) || 0}
+          preselectedSaleId={collectDueSale.id}
+          preselectedAmount={Number(collectDueSale.due_amount) || 0}
+          onClose={() => setCollectDueSale(null)}
+          onSuccess={(payment) => {
+            setCollectDueSale(null);
+            showToast(
+              `Collected ${formatBDT(payment.amount)} (${payment.receipt_number}).`
+            );
+            void fetchSales();
+          }}
+        />
+      )}
 
       {/* PROCESS RETURN / EXCHANGE MODAL */}
       {returnTargetSale && (

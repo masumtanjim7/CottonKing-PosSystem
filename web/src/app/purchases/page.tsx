@@ -54,9 +54,8 @@ const PAY_STATUS_STYLES: Record<PurchasePaymentStatus, string> = {
 export default function PurchasesPage() {
   const accessToken = useAuthStore((s) => s.accessToken);
   const hasHydrated = useAuthStore((s) => s.hasHydrated);
-  const branches = useAuthStore((s) => s.branches);
   const selectedBranch = useAuthStore((s) => s.selectedBranch);
-  const globalBranchId = selectedBranch?.id ?? "";
+  const warehouseId = selectedBranch?.id ?? "";
 
   const [purchases, setPurchases] = useState<PurchaseAPI[]>([]);
   const [vendors, setVendors] = useState<VendorAPI[]>([]);
@@ -65,7 +64,6 @@ export default function PurchasesPage() {
   const [refreshing, setRefreshing] = useState(false);
 
   // Filters
-  const [branchFilter, setBranchFilter] = useState("");
   const [vendorFilter, setVendorFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [receivingId, setReceivingId] = useState<string | null>(null);
@@ -77,7 +75,6 @@ export default function PurchasesPage() {
 
   // New PO modal
   const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [poBranch, setPoBranch] = useState("");
   const [poVendor, setPoVendor] = useState("");
   const [poDiscount, setPoDiscount] = useState("0");
   const [poTax, setPoTax] = useState("0");
@@ -102,11 +99,9 @@ export default function PurchasesPage() {
     []
   );
 
-  const effectiveBranchId = branchFilter || globalBranchId;
-
   const loadPurchases = useCallback(async () => {
     const params: Record<string, string> = {};
-    if (effectiveBranchId) params.branch = effectiveBranchId;
+    if (warehouseId) params.branch = warehouseId;
     if (vendorFilter) params.vendor = vendorFilter;
     if (statusFilter) params.status = statusFilter;
     const list = await fetchAllPages<PurchaseAPI>(
@@ -114,7 +109,7 @@ export default function PurchasesPage() {
       params
     );
     setPurchases(list);
-  }, [effectiveBranchId, vendorFilter, statusFilter]);
+  }, [warehouseId, vendorFilter, statusFilter]);
 
   // Load vendors & variants once for filters and PO form
   useEffect(() => {
@@ -144,7 +139,7 @@ export default function PurchasesPage() {
     if (!hasHydrated || !accessToken) return;
     let active = true;
     const params: Record<string, string> = {};
-    if (effectiveBranchId) params.branch = effectiveBranchId;
+    if (warehouseId) params.branch = warehouseId;
     if (vendorFilter) params.vendor = vendorFilter;
     if (statusFilter) params.status = statusFilter;
 
@@ -170,7 +165,7 @@ export default function PurchasesPage() {
   }, [
     hasHydrated,
     accessToken,
-    effectiveBranchId,
+    warehouseId,
     vendorFilter,
     statusFilter,
     showToast,
@@ -188,13 +183,7 @@ export default function PurchasesPage() {
   }
 
   function openNewPoModal() {
-    const defaultBranch =
-      selectedBranch?.id ||
-      branches.find((b) => b.branch_type === "WAREHOUSE")?.id ||
-      branches[0]?.id ||
-      "";
     const firstVar = variants[0];
-    setPoBranch(defaultBranch);
     setPoVendor(vendors[0]?.id || "");
     setPoDiscount("0");
     setPoTax("0");
@@ -269,8 +258,8 @@ export default function PurchasesPage() {
     e.preventDefault();
     setPoError(null);
 
-    if (!poBranch || !poVendor) {
-      setPoError("Branch and vendor are required.");
+    if (!poVendor) {
+      setPoError("Vendor is required.");
       return;
     }
 
@@ -297,7 +286,7 @@ export default function PurchasesPage() {
     setPoSaving(true);
     try {
       const { data } = await api.post<PurchaseAPI>("/transactions/purchases/", {
-        branch: poBranch,
+        ...(warehouseId ? { branch: warehouseId } : {}),
         vendor: poVendor,
         discount_amount: (Number(poDiscount) || 0).toFixed(2),
         tax_amount: (Number(poTax) || 0).toFixed(2),
@@ -368,24 +357,6 @@ export default function PurchasesPage() {
       {/* Filter & Actions Bar */}
       <div className="mb-6 flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4">
         <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            aria-label="Filter by branch"
-            value={branchFilter}
-            onChange={(e) => setBranchFilter(e.target.value)}
-            className="rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 text-xs font-medium text-slate-200 outline-none focus:border-emerald-400"
-          >
-            <option value="">
-              {selectedBranch
-                ? `Active: ${selectedBranch.code}`
-                : "All Branches"}
-            </option>
-            {branches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.code} — {b.name}
-              </option>
-            ))}
-          </select>
-
           <select
             aria-label="Filter by vendor"
             value={vendorFilter}
@@ -594,21 +565,13 @@ export default function PurchasesPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Receiving Branch *
+                    Receiving Warehouse
                   </label>
-                  <select
-                    required
-                    value={poBranch}
-                    onChange={(e) => setPoBranch(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
-                  >
-                    <option value="">Select branch</option>
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.code} — {b.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="w-full rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs font-medium text-emerald-300">
+                    {selectedBranch
+                      ? `${selectedBranch.code} — ${selectedBranch.name}`
+                      : "WH-01 — CottonKing Main Warehouse"}
+                  </div>
                 </div>
 
                 <div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { Printer, PlusCircle, WifiOff, X } from "lucide-react";
+import { FileText, Printer, PlusCircle, Truck, WifiOff, X } from "lucide-react";
 
 import type { ReceiptData } from "@/types/pos";
 
@@ -8,6 +8,8 @@ interface ThermalReceiptModalProps {
   receipt: ReceiptData | null;
   onNewSale: () => void;
   closeLabel?: string;
+  onSwitchToA4?: () => void;
+  onSwitchToChalan?: () => void;
 }
 
 function fmt(val: number): string {
@@ -18,6 +20,8 @@ export default function ThermalReceiptModal({
   receipt,
   onNewSale,
   closeLabel = "New Sale",
+  onSwitchToA4,
+  onSwitchToChalan,
 }: ThermalReceiptModalProps) {
   if (!receipt) return null;
 
@@ -201,23 +205,49 @@ export default function ThermalReceiptModal({
         </div>
 
         {/* Modal Action Buttons (not printed) */}
-        <div className="flex items-center justify-between gap-3 border-t border-slate-800 px-5 py-3.5 bg-slate-900">
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 px-4 py-2.5 text-xs font-semibold text-white transition cursor-pointer"
-          >
-            <Printer className="h-4 w-4 text-emerald-400" />
-            <span>Print Receipt</span>
-          </button>
-          <button
-            type="button"
-            onClick={onNewSale}
-            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2.5 text-xs font-bold text-slate-950 transition cursor-pointer"
-          >
-            <PlusCircle className="h-4 w-4" />
-            <span>{closeLabel}</span>
-          </button>
+        <div className="border-t border-slate-800 px-5 py-3.5 bg-slate-900 space-y-2">
+          {(onSwitchToA4 || onSwitchToChalan) && (
+            <div className="flex items-center gap-2">
+              {onSwitchToA4 && (
+                <button
+                  type="button"
+                  onClick={onSwitchToA4}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-3 py-2 text-[11px] font-semibold text-sky-300 transition cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>A4 Invoice</span>
+                </button>
+              )}
+              {onSwitchToChalan && (
+                <button
+                  type="button"
+                  onClick={onSwitchToChalan}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-2 text-[11px] font-semibold text-amber-300 transition cursor-pointer"
+                >
+                  <Truck className="h-3.5 w-3.5" />
+                  <span>Delivery Chalan</span>
+                </button>
+              )}
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 px-4 py-2.5 text-xs font-semibold text-white transition cursor-pointer"
+            >
+              <Printer className="h-4 w-4 text-emerald-400" />
+              <span>Print Receipt</span>
+            </button>
+            <button
+              type="button"
+              onClick={onNewSale}
+              className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2.5 text-xs font-bold text-slate-950 transition cursor-pointer"
+            >
+              <PlusCircle className="h-4 w-4" />
+              <span>{closeLabel}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

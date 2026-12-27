@@ -82,7 +82,6 @@ export default function InventoryPage() {
   const [refreshing, setRefreshing] = useState(false);
 
   // Branch Stock state
-  const [branchFilter, setBranchFilter] = useState<string>("");
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [stockSearch, setStockSearch] = useState("");
   const [branchStocks, setBranchStocks] = useState<BranchStockAPI[]>([]);
@@ -141,8 +140,8 @@ export default function InventoryPage() {
     []
   );
 
-  // Effective branch filter falls back to global AppShell branch selector when inline dropdown is empty
-  const effectiveBranchId = branchFilter || globalBranchId;
+  // Always scoped to CottonKing Main Warehouse
+  const effectiveBranchId = globalBranchId;
 
   const fetchBranchStock = useCallback(async () => {
     const params: Record<string, string | boolean> = {};
@@ -340,8 +339,8 @@ export default function InventoryPage() {
     e.preventDefault();
     setAdjustError(null);
     const delta = parseInt(adjustQtyChange, 10);
-    if (!adjustBranchId || !adjustVariantId) {
-      setAdjustError("Branch and product variant are required.");
+    if (!adjustVariantId) {
+      setAdjustError("Product variant is required.");
       return;
     }
     if (!Number.isFinite(delta) || delta === 0) {
@@ -349,10 +348,11 @@ export default function InventoryPage() {
       return;
     }
 
+    const targetBranch = adjustBranchId || effectiveBranchId;
     setAdjustSaving(true);
     try {
       const { data } = await api.post<StockMovementAPI>("/inventory/adjust/", {
-        branch: adjustBranchId,
+        ...(targetBranch ? { branch: targetBranch } : {}),
         variant: adjustVariantId,
         quantity_change: delta,
         movement_type: adjustMovementType,
@@ -492,8 +492,8 @@ export default function InventoryPage() {
 
   return (
     <AppShell
-      title="Inventory & Stock Transfers"
-      subtitle="Multi-branch stock balances, low-stock monitoring, transfers, and immutable audit ledger"
+      title="Warehouse Inventory"
+      subtitle="CottonKing Main Warehouse stock balances, low-stock alerts, manual adjustments, and movement ledger"
     >
       {/* Toast */}
       {toast && (
@@ -527,7 +527,7 @@ export default function InventoryPage() {
             }`}
           >
             <Boxes className="h-3.5 w-3.5" />
-            <span>Branch Stock</span>
+            <span>Warehouse Stock</span>
           </button>
           <button
             type="button"
@@ -624,24 +624,6 @@ export default function InventoryPage() {
                 </button>
               )}
             </div>
-
-            <select
-              aria-label="Filter by branch"
-              value={branchFilter}
-              onChange={(e) => setBranchFilter(e.target.value)}
-              className="rounded-xl border border-slate-700/80 bg-slate-950 px-3.5 py-2.5 text-xs font-medium text-slate-200 outline-none focus:border-emerald-400 md:w-56"
-            >
-              <option value="">
-                {selectedBranch
-                  ? `Active: ${selectedBranch.code} — ${selectedBranch.name}`
-                  : "All Branches"}
-              </option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.code} — {b.name}
-                </option>
-              ))}
-            </select>
 
             <button
               type="button"
@@ -937,24 +919,6 @@ export default function InventoryPage() {
             </div>
 
             <select
-              aria-label="Filter ledger by branch"
-              value={branchFilter}
-              onChange={(e) => setBranchFilter(e.target.value)}
-              className="rounded-xl border border-slate-700/80 bg-slate-950 px-3.5 py-2.5 text-xs font-medium text-slate-200 outline-none focus:border-emerald-400 md:w-52"
-            >
-              <option value="">
-                {selectedBranch
-                  ? `Active: ${selectedBranch.code}`
-                  : "All Branches"}
-              </option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.code} — {b.name}
-                </option>
-              ))}
-            </select>
-
-            <select
               aria-label="Filter by movement type"
               value={movementTypeFilter}
               onChange={(e) => setMovementTypeFilter(e.target.value)}
@@ -1100,46 +1064,25 @@ export default function InventoryPage() {
 
             <form onSubmit={handleAdjustSubmit} className="space-y-4">
               {!adjustVariantLabel && (
-                <>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
-                      Branch *
-                    </label>
-                    <select
-                      required
-                      value={adjustBranchId}
-                      onChange={(e) => setAdjustBranchId(e.target.value)}
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
-                    >
-                      <option value="">Select branch</option>
-                      {branches.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.code} — {b.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
-                      Product Variant *
-                    </label>
-                    <select
-                      required
-                      value={adjustVariantId}
-                      onChange={(e) => setAdjustVariantId(e.target.value)}
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
-                    >
-                      <option value="">Select variant</option>
-                      {allVariants.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.sku} — {v.product_name}
-                          {v.size ? ` (${v.size})` : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Product Variant *
+                  </label>
+                  <select
+                    required
+                    value={adjustVariantId}
+                    onChange={(e) => setAdjustVariantId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                  >
+                    <option value="">Select variant</option>
+                    {allVariants.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.sku} — {v.product_name}
+                        {v.size ? ` (${v.size})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
 
               <div className="grid grid-cols-2 gap-3">

@@ -193,8 +193,8 @@ export default function DashboardPage() {
   }, [summary]);
 
   const branchLabel = selectedBranch
-    ? `${selectedBranch.code} — ${selectedBranch.name}`
-    : "All Branches Consolidated";
+    ? `${selectedBranch.name} (${selectedBranch.code})`
+    : "CottonKing Main Warehouse";
 
   return (
     <AppShell

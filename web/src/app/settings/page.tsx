@@ -237,7 +237,7 @@ export default function SettingsPage() {
   return (
     <AppShell
       title="Settings"
-      subtitle="Company profile, thermal receipt branding, tax configuration, and branches/warehouses"
+      subtitle="Company profile, thermal receipt branding, tax configuration, and warehouse profile"
     >
       {/* Toast */}
       {toast && (
@@ -286,7 +286,7 @@ export default function SettingsPage() {
             }`}
           >
             <Building2 className="h-3.5 w-3.5" />
-            <span>Branches &amp; Warehouses</span>
+            <span>Warehouse Profile</span>
           </button>
         </div>
 
