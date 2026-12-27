@@ -126,6 +126,11 @@ export default function GrnTopSheetPage() {
   const [grnPoInput, setGrnPoInput] = useState("");
   const [grnReceivedAmtInput, setGrnReceivedAmtInput] = useState("");
   const [grnNotesInput, setGrnNotesInput] = useState("");
+  const [restockSectionOpen, setRestockSectionOpen] = useState(false);
+  const [restockShortage, setRestockShortage] = useState(false);
+  const [returnedQtyByItem, setReturnedQtyByItem] = useState<
+    Record<string, string>
+  >({});
   const [grnSaving, setGrnSaving] = useState(false);
   const [grnError, setGrnError] = useState<string | null>(null);
 
@@ -307,6 +312,9 @@ export default function GrnTopSheetPage() {
         : sale.total_amount
     );
     setGrnNotesInput(sale.grn_notes || "");
+    setRestockSectionOpen(false);
+    setRestockShortage(false);
+    setReturnedQtyByItem({});
     setGrnError(null);
   }
 
@@ -349,6 +357,20 @@ export default function GrnTopSheetPage() {
       return;
     }
 
+    const returnedItemsPayload =
+      grnModalDiscrepancy > 0 && restockShortage
+        ? grnTargetSale.items
+            .map((item) => ({
+              sale_item_id: item.id,
+              returned_qty: parseInt(returnedQtyByItem[item.id] || "0", 10) || 0,
+            }))
+            .filter((entry) => entry.returned_qty > 0)
+        : [];
+    const totalRestockedUnits = returnedItemsPayload.reduce(
+      (sum, entry) => sum + entry.returned_qty,
+      0
+    );
+
     setGrnSaving(true);
     try {
       const { data } = await api.post<SaleResponse>(
@@ -358,6 +380,8 @@ export default function GrnTopSheetPage() {
           grn_received_amount: amt.toFixed(2),
           po_number: grnPoInput.trim(),
           grn_notes: grnNotesInput.trim(),
+          restock_shortage: returnedItemsPayload.length > 0,
+          returned_items: returnedItemsPayload,
         }
       );
       setGrnTargetSale(null);
@@ -369,7 +393,11 @@ export default function GrnTopSheetPage() {
         disc > 0
           ? `Recorded GRN ${data.grn_number} with ${formatBDT(
               disc
-            )} short-receive discrepancy (AR & Due adjusted automatically).`
+            )} short-receive discrepancy${
+              totalRestockedUnits > 0
+                ? ` and restocked ${totalRestockedUnits} returned unit(s) to warehouse`
+                : ""
+            }.`
           : `Recorded full GRN ${data.grn_number} for ${
               data.chalan_number || data.invoice_number
             }.`
@@ -1625,7 +1653,7 @@ export default function GrnTopSheetPage() {
       {/* ===================================================================== */}
       {grnTargetSale && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+          <div className="w-full max-w-xl rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="mb-4 flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
                 <h2 className="text-base font-bold text-white">
@@ -1736,6 +1764,98 @@ export default function GrnTopSheetPage() {
                     : "৳0.00"}
                 </span>
               </div>
+
+              {/* Optional Collapsible Short-Receive Physical Stock Restock */}
+              {grnModalDiscrepancy > 0 && grnTargetSale.items.length > 0 && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setRestockSectionOpen((prev) => !prev)}
+                    className="w-full flex items-center justify-between px-4 py-2.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/15 transition cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Package className="h-3.5 w-3.5 text-amber-400" />
+                      <span>
+                        Restock Short-Received / Returned Items to Warehouse
+                        (Optional)
+                      </span>
+                    </span>
+                    {restockSectionOpen ? (
+                      <ChevronUp className="h-4 w-4 text-amber-300 shrink-0" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-amber-300 shrink-0" />
+                    )}
+                  </button>
+
+                  {restockSectionOpen && (
+                    <div className="border-t border-amber-500/25 p-3.5 space-y-3 bg-slate-950/60">
+                      <label className="inline-flex items-center gap-2 text-xs text-amber-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={restockShortage}
+                          onChange={(e) => setRestockShortage(e.target.checked)}
+                          className="rounded border-amber-500/50 bg-slate-900 text-emerald-500"
+                        />
+                        <span>
+                          Add returned quantities back to Warehouse stock
+                          (original Chalan quantities stay untouched)
+                        </span>
+                      </label>
+
+                      <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                        {grnTargetSale.items.map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-semibold text-white truncate">
+                                {item.product_name}
+                              </p>
+                              <p className="font-mono text-[10px] text-slate-400">
+                                {item.sku} • Dispatched: {item.quantity}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <label
+                                htmlFor={`ret-qty-${item.id}`}
+                                className="text-[10px] text-slate-400"
+                              >
+                                Return Qty
+                              </label>
+                              <input
+                                id={`ret-qty-${item.id}`}
+                                type="number"
+                                min={0}
+                                max={item.quantity}
+                                value={returnedQtyByItem[item.id] ?? "0"}
+                                onChange={(e) => {
+                                  const rawVal = e.target.value;
+                                  const parsed = Math.max(
+                                    0,
+                                    Math.min(
+                                      item.quantity,
+                                      parseInt(rawVal, 10) || 0
+                                    )
+                                  );
+                                  setReturnedQtyByItem((prev) => ({
+                                    ...prev,
+                                    [item.id]: String(parsed),
+                                  }));
+                                  if (parsed > 0) {
+                                    setRestockShortage(true);
+                                  }
+                                }}
+                                className="w-16 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-center font-mono text-xs font-bold text-amber-300 outline-none focus:border-emerald-400"
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">

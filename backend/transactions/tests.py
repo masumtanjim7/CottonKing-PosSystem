@@ -654,3 +654,98 @@ class TransactionsAPITest(TestCase):
         )
         self.assertEqual(ts2.status_code, status.HTTP_201_CREATED)
         self.assertEqual(ts2.data["total_grn_amount"], "3700.00")
+
+    def test_field_order_po_lookup_and_grn_short_receive_physical_restock(self):
+        self.client.force_authenticate(user=self.admin)
+
+        BranchStock.objects.update_or_create(
+            branch=self.branch,
+            variant=self.variant,
+            defaults={"quantity": 100},
+        )
+        outlet = CustomerOutlet.objects.create(
+            customer=self.customer,
+            name="Meena Bazar Banani",
+            outlet_code="MNB-BNI",
+            address="Banani Road 11, Dhaka",
+        )
+
+        # 1. Create a pending FieldOrder with PO number and look it up by PO # (exact & partial)
+        ord_resp = self.client.post(
+            "/api/v1/transactions/field-orders/",
+            {
+                "customer": str(self.customer.id),
+                "outlet": str(outlet.id),
+                "po_number": "PO-MNB-2026-881",
+                "items": [{"variant": str(self.variant.id), "quantity": 10}],
+            },
+            format="json",
+        )
+        self.assertEqual(ord_resp.status_code, status.HTTP_201_CREATED)
+
+        by_exact_po = self.client.get(
+            "/api/v1/transactions/field-orders/lookup/?q=po-mnb-2026-881"
+        )
+        self.assertEqual(by_exact_po.status_code, status.HTTP_200_OK)
+        self.assertEqual(by_exact_po.data["id"], ord_resp.data["id"])
+        self.assertEqual(by_exact_po.data["po_number"], "PO-MNB-2026-881")
+
+        by_partial_po = self.client.get(
+            "/api/v1/transactions/field-orders/lookup/?q=881"
+        )
+        self.assertEqual(by_partial_po.status_code, status.HTTP_200_OK)
+        self.assertEqual(by_partial_po.data["id"], ord_resp.data["id"])
+
+        # 2. Fulfill via Wholesale Sale -> stock drops 100 -> 90
+        sale_resp = self.client.post(
+            "/api/v1/transactions/sales/",
+            {
+                "branch": str(self.branch.id),
+                "field_order": ord_resp.data["id"],
+                "sale_type": "WHOLESALE",
+                "items": [{"variant": str(self.variant.id), "quantity": 10}],
+                "payments": [{"method": "DUE", "amount": "4200.00"}],
+            },
+            format="json",
+        ).data
+        self.assertEqual(
+            BranchStock.objects.get(branch=self.branch, variant=self.variant).quantity,
+            90,
+        )
+
+        # 3. Record short-received GRN with restock_shortage=True returning 3 units
+        sale_item_id = sale_resp["items"][0]["id"]
+        grn_resp = self.client.post(
+            f"/api/v1/transactions/sales/{sale_resp['id']}/record-grn/",
+            {
+                "grn_number": "GRN-MNB-550",
+                "grn_received_amount": "2940.00",
+                "restock_shortage": True,
+                "returned_items": [
+                    {"sale_item_id": sale_item_id, "returned_qty": 3}
+                ],
+                "grn_notes": "3 pcs returned damaged box",
+            },
+            format="json",
+        )
+        self.assertEqual(grn_resp.status_code, status.HTTP_200_OK)
+
+        # Warehouse stock restocked 90 -> 93 with RETURN_IN movement
+        self.assertEqual(
+            BranchStock.objects.get(branch=self.branch, variant=self.variant).quantity,
+            93,
+        )
+        chalan_no = sale_resp["chalan_number"]
+        self.assertTrue(
+            StockMovement.objects.filter(
+                branch=self.branch,
+                variant=self.variant,
+                movement_type=StockMovement.MovementType.RETURN_IN,
+                quantity_change=3,
+                notes=f"GRN Short-Receive Restock - Chalan {chalan_no}",
+            ).exists()
+        )
+        # Original Sale & SaleItem quantities stay 100% untouched!
+        sale_obj = Sale.objects.get(pk=sale_resp["id"])
+        self.assertEqual(sale_obj.total_amount, Decimal("4200.00"))
+        self.assertEqual(sale_obj.items.first().quantity, 10)

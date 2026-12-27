@@ -42,7 +42,7 @@ import CheckoutModal, {
 import DeliveryChalanModal from "@/components/pos/DeliveryChalanModal";
 import ShiftBar from "@/components/pos/ShiftBar";
 import ThermalReceiptModal from "@/components/pos/ThermalReceiptModal";
-import api, { fetchAllPages } from "@/lib/api";
+import api, { extractApiError, fetchAllPages } from "@/lib/api";
 import { formatBDT } from "@/lib/format";
 import {
   getPendingSalesCount,
@@ -183,6 +183,8 @@ function PosTerminalContent() {
   const [staffDirectory, setStaffDirectory] = useState<StaffDirectoryOption[]>(
     []
   );
+  const [orderPoQuery, setOrderPoQuery] = useState("");
+  const [orderPoLoading, setOrderPoLoading] = useState(false);
   const loadedQueryOrderRef = useRef<string | null>(null);
 
   // Automatic Missing GRN Alert when Outlet or Wholesale Customer is selected
@@ -461,6 +463,31 @@ function PosTerminalContent() {
     setLinkedFieldOrder(null);
     if (queryOrderId) {
       router.replace("/pos");
+    }
+  }
+
+  async function handleOrderPoLookup(e: FormEvent) {
+    e.preventDefault();
+    const q = orderPoQuery.trim();
+    if (!q) return;
+
+    setOrderPoLoading(true);
+    try {
+      const { data } = await api.get<FieldOrderAPI>(
+        "/transactions/field-orders/lookup/",
+        { params: { q } }
+      );
+      applyFieldOrder(data);
+      playScanBeep(true);
+      setOrderPoQuery("");
+    } catch (err) {
+      playScanBeep(false);
+      showToast(
+        extractApiError(err, `No pending order found for "${q}".`),
+        "error"
+      );
+    } finally {
+      setOrderPoLoading(false);
     }
   }
 
@@ -988,17 +1015,37 @@ function PosTerminalContent() {
       />
 
       {/* Load Pending Field Order Strip & Active Order Banner */}
-      <div className="mb-4 flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 px-4 py-3">
+      <div className="mb-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 px-4 py-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <ClipboardList className="h-4 w-4 text-amber-400 shrink-0" />
-          <label
-            htmlFor="load-pending-order-select"
-            className="text-xs font-semibold text-slate-300"
+          <form
+            onSubmit={handleOrderPoLookup}
+            className="flex items-center gap-1.5"
           >
-            Load Pending Order:
-          </label>
+            <input
+              type="text"
+              aria-label="Load Order or PO Number"
+              value={orderPoQuery}
+              onChange={(e) => setOrderPoQuery(e.target.value)}
+              placeholder="Load Order # or PO # + Enter..."
+              className="w-56 rounded-xl border border-amber-500/40 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500 outline-none focus:border-amber-400"
+            />
+            <button
+              type="submit"
+              disabled={orderPoLoading || !orderPoQuery.trim()}
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1.5 text-xs font-bold text-amber-300 disabled:opacity-45 cursor-pointer"
+            >
+              {orderPoLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <span>Load</span>
+              )}
+            </button>
+          </form>
+
           <select
             id="load-pending-order-select"
+            aria-label="Select pending field order"
             value={linkedFieldOrder?.id ?? ""}
             onChange={(e) => {
               const id = e.target.value;
@@ -1011,16 +1058,18 @@ function PosTerminalContent() {
                 applyFieldOrder(picked);
               }
             }}
-            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-medium text-white outline-none focus:border-emerald-400 min-w-[240px]"
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-medium text-white outline-none focus:border-emerald-400 min-w-[230px]"
           >
             <option value="">
               {pendingOrders.length > 0
-                ? `Select from ${pendingOrders.length} active pending order(s)...`
+                ? `Or pick from ${pendingOrders.length} pending order(s)...`
                 : "No active pending orders in queue"}
             </option>
             {pendingOrders.map((ord) => (
               <option key={ord.id} value={ord.id}>
-                {ord.order_number} — {ord.outlet_name || ord.customer_name} (
+                {ord.order_number}
+                {ord.po_number ? ` [${ord.po_number}]` : ""} —{" "}
+                {ord.outlet_name || ord.customer_name} (
                 {ord.items.reduce((a, b) => a + b.quantity, 0)} units)
               </option>
             ))}

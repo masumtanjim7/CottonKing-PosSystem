@@ -860,6 +860,11 @@ class CustomerPaymentCreateSerializer(serializers.Serializer):
 # ---------------------------------------------------------------------------
 
 
+class GrnReturnedItemInputSerializer(serializers.Serializer):
+    sale_item_id = serializers.UUIDField()
+    returned_qty = serializers.IntegerField(min_value=1)
+
+
 class SaleRecordGrnSerializer(serializers.Serializer):
     grn_number = serializers.CharField(max_length=64)
     grn_received_amount = serializers.DecimalField(
@@ -871,6 +876,8 @@ class SaleRecordGrnSerializer(serializers.Serializer):
     )
     po_number = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
     grn_notes = serializers.CharField(required=False, allow_blank=True, default="")
+    restock_shortage = serializers.BooleanField(required=False, default=False)
+    returned_items = GrnReturnedItemInputSerializer(many=True, required=False, default=list)
 
     def validate_grn_number(self, value: str) -> str:
         cleaned = value.strip()

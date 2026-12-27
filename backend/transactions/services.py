@@ -648,16 +648,20 @@ def record_grn(
     grn_received_amount: Decimal | None = None,
     po_number: str = "",
     grn_notes: str = "",
+    restock_shortage: bool = False,
+    returned_items: list[dict] | None = None,
     user=None,
 ) -> Sale:
     """
     Record buyer GRN reconciliation against a Sale/Chalan atomically:
-      - Original sale.total_amount is NEVER overwritten.
+      - Original sale.total_amount and SaleItem quantities are NEVER overwritten.
       - Computes grn_discrepancy_amount = max(total_amount - grn_received_amount, 0).
       - Sets grn_status = DISCREPANCY if discrepancy > 0 else RECEIVED.
       - If discrepancy > 0 (and not previously adjusted), reduces sale.due_amount and
         customer.credit_balance by discrepancy and posts balanced Journal Entry
         (Debit 4100 Sales Returns/Allowance, Credit 1100 Accounts Receivable).
+      - If restock_shortage=True and returned_items are provided, restocks each
+        returned_qty back into Warehouse BranchStock with RETURN_IN StockMovement.
     """
     locked_sale = (
         Sale.objects.select_for_update(of=("self",))
@@ -719,6 +723,48 @@ def record_grn(
         post_grn_discrepancy_entry(locked_sale, discrepancy, user)
     else:
         locked_sale.save(update_fields=update_fields)
+
+    # Optional physical restock of short-received / returned items without mutating SaleItem
+    if restock_shortage and returned_items:
+        sale_items_by_id = {
+            si.id: si for si in locked_sale.items.select_related("variant")
+        }
+        qty_by_sale_item: dict = defaultdict(int)
+        for entry in returned_items:
+            si_id = entry["sale_item_id"]
+            qty = int(entry["returned_qty"])
+            if qty <= 0:
+                continue
+            if si_id not in sale_items_by_id:
+                raise ValueError(
+                    f"Sale item {si_id} does not belong to chalan {locked_sale.chalan_number or locked_sale.invoice_number}."
+                )
+            qty_by_sale_item[si_id] += qty
+
+        warehouse_branch = locked_sale.branch or get_default_warehouse()
+        if warehouse_branch is None:
+            raise ValueError("No default warehouse configured to restock returned items.")
+
+        chalan_ref = locked_sale.chalan_number or locked_sale.invoice_number
+        restock_rows = []
+        for si_id, total_ret_qty in qty_by_sale_item.items():
+            si = sale_items_by_id[si_id]
+            if total_ret_qty > si.quantity:
+                raise ValueError(
+                    f"Returned quantity ({total_ret_qty}) for {si.variant.sku} cannot exceed dispatched quantity ({si.quantity})."
+                )
+            restock_rows.append((si.variant, total_ret_qty))
+
+        for variant, ret_qty in sorted(restock_rows, key=lambda pair: str(pair[0].id)):
+            adjust_stock(
+                branch=warehouse_branch,
+                variant=variant,
+                quantity_change=ret_qty,
+                movement_type=StockMovement.MovementType.RETURN_IN,
+                user=user,
+                reference_id=chalan_ref,
+                notes=f"GRN Short-Receive Restock - Chalan {chalan_ref}",
+            )
 
     return (
         Sale.objects.select_related(

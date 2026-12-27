@@ -269,6 +269,50 @@ class FieldOrderViewSet(
         order.save(update_fields=["status", "is_dismissed_from_display", "updated_at"])
         return Response(FieldOrderSerializer(order).data, status=status.HTTP_200_OK)
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="q",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description="Exact or partial Order # (ORD-...) or Client PO Number.",
+            )
+        ],
+        responses={200: FieldOrderSerializer},
+    )
+    @action(detail=False, methods=["get"], url_path="lookup")
+    def lookup_action(self, request):
+        query = (request.query_params.get("q") or "").strip()
+        if not query:
+            return Response(
+                {"detail": "Query parameter 'q' (Order # or PO Number) is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        pending_qs = self.get_queryset().filter(status=FieldOrder.Status.PENDING)
+        order = (
+            pending_qs.filter(
+                Q(order_number__iexact=query) | Q(po_number__iexact=query)
+            )
+            .order_by("-created_at")
+            .first()
+        )
+        if order is None:
+            order = (
+                pending_qs.filter(
+                    Q(order_number__icontains=query) | Q(po_number__icontains=query)
+                )
+                .order_by("-created_at")
+                .first()
+            )
+        if order is None:
+            return Response(
+                {"detail": f"No pending field order found matching '{query}'."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(FieldOrderSerializer(order).data, status=status.HTTP_200_OK)
+
 
 @extend_schema(tags=["Sales"])
 class SaleViewSet(
@@ -539,6 +583,8 @@ class SaleViewSet(
                 grn_received_amount=data.get("grn_received_amount"),
                 po_number=data.get("po_number", ""),
                 grn_notes=data.get("grn_notes", ""),
+                restock_shortage=data.get("restock_shortage", False),
+                returned_items=data.get("returned_items", []),
                 user=request.user,
             )
         except ValueError as exc:
