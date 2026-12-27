@@ -223,6 +223,7 @@ SPECTACULAR_SETTINGS = {
         "StockTransferStatusEnum": "inventory.models.StockTransfer.Status",
         "ShiftStatusEnum": "transactions.models.CashRegisterShift.Status",
         "PurchaseStatusEnum": "transactions.models.Purchase.Status",
+        "FieldOrderStatusEnum": "transactions.models.FieldOrder.Status",
         "SaleStatusEnum": "transactions.models.Sale.Status",
         "SalePaymentMethodEnum": "transactions.models.SalePayment.Method",
         "CustomerPaymentMethodEnum": "transactions.models.CustomerPayment.Method",

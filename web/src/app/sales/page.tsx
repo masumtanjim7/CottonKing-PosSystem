@@ -308,6 +308,11 @@ export default function SalesPage() {
     return {
       invoice_number: sale.invoice_number,
       chalan_number: sale.chalan_number,
+      field_order_number: sale.field_order_number ?? null,
+      po_number: sale.po_number || "",
+      order_taker_name: sale.order_taker_name ?? null,
+      packer_name: sale.packer_name ?? null,
+      delivery_staff_name: sale.delivery_staff_name ?? null,
       is_offline: false,
       client_sale_uuid: sale.client_sale_uuid || sale.id,
       sold_at: sale.sold_at,
@@ -325,7 +330,9 @@ export default function SalesPage() {
       items: sale.items.map((item) => ({
         sku: item.sku,
         product_name: item.product_name,
-        variant_label: "",
+        variant_label: [item.size, item.color, item.pack_size]
+          .filter(Boolean)
+          .join(" / "),
         quantity: item.quantity,
         unit_price: Number(item.unit_price) || 0,
         discount_amount: Number(item.discount_amount) || 0,

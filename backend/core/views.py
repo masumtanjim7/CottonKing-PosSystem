@@ -32,6 +32,7 @@ from .serializers import (
     CustomTokenObtainPairSerializer,
     LoginResponseSerializer,
     MeSerializer,
+    StaffDirectoryOptionSerializer,
     StaffProfileSerializer,
 )
 
@@ -87,6 +88,23 @@ class StaffProfileViewSet(viewsets.ModelViewSet):
             raise ValidationError("You cannot delete your own staff account.")
         # Deleting the linked User cascades cleanly to StaffProfile without leaving orphans.
         instance.user.delete()
+
+    @extend_schema(responses={200: StaffDirectoryOptionSerializer(many=True)})
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="directory",
+        permission_classes=[IsAuthenticated],
+    )
+    def directory_action(self, request):
+        """Lightweight active staff list for POS/Order dropdowns (Order Taker, Packer, Delivery)."""
+        qs = (
+            StaffProfile.objects.select_related("user")
+            .filter(is_active=True)
+            .order_by("user__first_name", "user__username")
+        )
+        serializer = StaffDirectoryOptionSerializer(qs, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
 
 
 @extend_schema(tags=["Attendance"])

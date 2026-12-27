@@ -2,6 +2,7 @@
 
 import {
   FormEvent,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -9,12 +10,15 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   Barcode,
   Building2,
   CheckCircle2,
+  ClipboardList,
   CreditCard,
+  Loader2,
   Minus,
   PauseCircle,
   PlayCircle,
@@ -35,7 +39,7 @@ import CheckoutModal, {
 import DeliveryChalanModal from "@/components/pos/DeliveryChalanModal";
 import ShiftBar from "@/components/pos/ShiftBar";
 import ThermalReceiptModal from "@/components/pos/ThermalReceiptModal";
-import api from "@/lib/api";
+import api, { fetchAllPages } from "@/lib/api";
 import { formatBDT } from "@/lib/format";
 import {
   getPendingSalesCount,
@@ -50,8 +54,10 @@ import type {
   BarcodeLookupResponse,
   BusinessSetting,
   CashRegisterShift,
+  FieldOrderAPI,
   ReceiptData,
   SaleType,
+  StaffDirectoryOption,
 } from "@/types/pos";
 
 interface CartItem {
@@ -125,7 +131,11 @@ function round2(val: number): number {
   return Math.round(val * 100) / 100;
 }
 
-export default function PosTerminalPage() {
+function PosTerminalContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const queryOrderId = searchParams.get("order_id");
+
   const user = useAuthStore((s) => s.user);
   const branches = useAuthStore((s) => s.branches);
   const selectedBranch = useAuthStore((s) => s.selectedBranch);
@@ -161,6 +171,15 @@ export default function PosTerminalPage() {
   const [activeShift, setActiveShift] = useState<CashRegisterShift | null>(
     null
   );
+
+  // Field Order linkup & 3-staff directory
+  const [pendingOrders, setPendingOrders] = useState<FieldOrderAPI[]>([]);
+  const [linkedFieldOrder, setLinkedFieldOrder] =
+    useState<FieldOrderAPI | null>(null);
+  const [staffDirectory, setStaffDirectory] = useState<StaffDirectoryOption[]>(
+    []
+  );
+  const loadedQueryOrderRef = useRef<string | null>(null);
 
   // Search, scanner & filter state
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
@@ -293,6 +312,146 @@ export default function PosTerminalPage() {
     window.addEventListener("online", onBrowserOnline);
     return () => window.removeEventListener("online", onBrowserOnline);
   }, [branchId, handleSyncNow, refreshCatalog]);
+
+  // Load pending field orders & staff directory for Order-to-Chalan linkup
+  const refreshPendingOrders = useCallback(async () => {
+    try {
+      const orders = await fetchAllPages<FieldOrderAPI>(
+        "/transactions/field-orders/",
+        { active_queue: true }
+      );
+      setPendingOrders(orders);
+    } catch {
+      // ignore offline errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hasHydrated || !accessToken || !isOnline) return;
+    let active = true;
+    Promise.all([
+      fetchAllPages<FieldOrderAPI>("/transactions/field-orders/", {
+        active_queue: true,
+      }).catch(() => [] as FieldOrderAPI[]),
+      api
+        .get<StaffDirectoryOption[]>("/core/staff/directory/")
+        .then((r) => r.data)
+        .catch(() => [] as StaffDirectoryOption[]),
+    ]).then(([orders, staff]) => {
+      if (!active) return;
+      setPendingOrders(orders);
+      setStaffDirectory(staff);
+    });
+    return () => {
+      active = false;
+    };
+  }, [hasHydrated, accessToken, isOnline]);
+
+  // Apply a FieldOrder into the POS cart (Wholesale TP mode + Customer + Outlet)
+  const applyFieldOrder = useCallback(
+    (order: FieldOrderAPI) => {
+      setLinkedFieldOrder(order);
+      setSaleType("WHOLESALE");
+      setSelectedCustomerId(order.customer || "");
+      setSelectedOutletId(order.outlet || "");
+      setOrderDiscountInput("0");
+
+      const nextCart: CartItem[] = order.items.map((item) => {
+        const localMatch = variants.find((v) => v.id === item.variant);
+        const tp = Number(item.trade_price) || 0;
+        const mrpVal = Number(item.mrp) || tp;
+        const variantObj: LocalVariant = localMatch
+          ? {
+              ...localMatch,
+              trade_price: tp > 0 ? tp : localMatch.trade_price,
+              wholesale_price: tp > 0 ? tp : localMatch.wholesale_price,
+              mrp: mrpVal > 0 ? mrpVal : localMatch.mrp,
+            }
+          : {
+              id: item.variant,
+              product_name: item.product_name,
+              sku: item.sku,
+              barcode: item.scanned_barcode || null,
+              base_barcode: "",
+              barcodes: item.scanned_barcode ? [item.scanned_barcode] : [],
+              barcode_meta: [],
+              size: item.size || "",
+              color: item.color || "",
+              pack_size: item.pack_size || "",
+              retail_price: mrpVal,
+              wholesale_price: tp,
+              trade_price: tp,
+              mrp: mrpVal,
+              vat_rate: 5,
+              category_name: "Wholesale",
+              branch_stock: 0,
+              low_stock_threshold: 10,
+              branch_id: branchId || "",
+            };
+
+        return {
+          variant: variantObj,
+          quantity: item.quantity,
+          lineDiscount: 0,
+          matchedClientBarcode: item.scanned_barcode || null,
+          matchedClientName: item.scanned_barcode ? order.customer_name : null,
+        };
+      });
+
+      setCart(nextCart);
+      showToast(
+        `Loaded Field Order ${order.order_number} (${order.outlet_name || order.customer_name}) in Wholesale TP mode.`,
+        "success"
+      );
+    },
+    [variants, branchId, showToast]
+  );
+
+  // Auto-load order when navigated via /pos?order_id=<id>
+  useEffect(() => {
+    if (
+      !hasHydrated ||
+      !accessToken ||
+      !queryOrderId ||
+      catalogLoading ||
+      loadedQueryOrderRef.current === queryOrderId
+    ) {
+      return;
+    }
+    loadedQueryOrderRef.current = queryOrderId;
+
+    let active = true;
+    api
+      .get<FieldOrderAPI>(`/transactions/field-orders/${queryOrderId}/`)
+      .then(({ data }) => {
+        if (active) {
+          applyFieldOrder(data);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          showToast("Unable to load requested field order.", "error");
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    hasHydrated,
+    accessToken,
+    queryOrderId,
+    catalogLoading,
+    applyFieldOrder,
+    showToast,
+  ]);
+
+  function handleClearLinkedOrder() {
+    setLinkedFieldOrder(null);
+    if (queryOrderId) {
+      router.replace("/pos");
+    }
+  }
 
   // Auto-focus barcode scanner input on initial mount
   useEffect(() => {
@@ -679,12 +838,26 @@ export default function PosTerminalPage() {
 
   function handleSaleCompleted(receipt: ReceiptData, queuedOffline: boolean) {
     setCheckoutOpen(false);
-    setDocViewMode(receipt.sale_type === "WHOLESALE" ? "a4" : "thermal");
+    setDocViewMode(
+      linkedFieldOrder
+        ? "chalan"
+        : receipt.sale_type === "WHOLESALE"
+        ? "a4"
+        : "thermal"
+    );
     setActiveReceipt(receipt);
     setCart([]);
     setSelectedCustomerId("");
     setSelectedOutletId("");
+    setLinkedFieldOrder(null);
     setOrderDiscountInput("0");
+    if (queryOrderId) {
+      router.replace("/pos");
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("cottonking:field-orders-changed"));
+    }
+    void refreshPendingOrders();
 
     if (queuedOffline) {
       showToast(
@@ -763,6 +936,73 @@ export default function PosTerminalPage() {
         isOnline={isOnline}
         onToast={showToast}
       />
+
+      {/* Load Pending Field Order Strip & Active Order Banner */}
+      <div className="mb-4 flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <ClipboardList className="h-4 w-4 text-amber-400 shrink-0" />
+          <label
+            htmlFor="load-pending-order-select"
+            className="text-xs font-semibold text-slate-300"
+          >
+            Load Pending Order:
+          </label>
+          <select
+            id="load-pending-order-select"
+            value={linkedFieldOrder?.id ?? ""}
+            onChange={(e) => {
+              const id = e.target.value;
+              if (!id) {
+                handleClearLinkedOrder();
+                return;
+              }
+              const picked = pendingOrders.find((o) => o.id === id);
+              if (picked) {
+                applyFieldOrder(picked);
+              }
+            }}
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-medium text-white outline-none focus:border-emerald-400 min-w-[240px]"
+          >
+            <option value="">
+              {pendingOrders.length > 0
+                ? `Select from ${pendingOrders.length} active pending order(s)...`
+                : "No active pending orders in queue"}
+            </option>
+            {pendingOrders.map((ord) => (
+              <option key={ord.id} value={ord.id}>
+                {ord.order_number} — {ord.outlet_name || ord.customer_name} (
+                {ord.items.reduce((a, b) => a + b.quantity, 0)} units)
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {linkedFieldOrder && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs text-amber-200">
+            <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
+            <span>
+              Fulfilling Order:{" "}
+              <strong className="font-mono text-amber-300">
+                {linkedFieldOrder.order_number}
+              </strong>
+              {linkedFieldOrder.po_number
+                ? ` • PO: ${linkedFieldOrder.po_number}`
+                : ""}
+              {linkedFieldOrder.order_taker_name
+                ? ` • Taker: ${linkedFieldOrder.order_taker_name}`
+                : ""}
+            </span>
+            <button
+              type="button"
+              onClick={handleClearLinkedOrder}
+              title="Unlink order"
+              className="rounded p-0.5 text-amber-300 hover:bg-amber-500/20 hover:text-white cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* Split POS Terminal Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -1315,12 +1555,15 @@ export default function PosTerminalPage() {
       {/* Split Payment & B2B Checkout Modal */}
       {effectiveBranch && checkoutOpen && (
         <CheckoutModal
+          key={`${linkedFieldOrder?.id ?? "direct"}-${selectedOutlet?.id ?? "no-outlet"}-${saleType}`}
           isOpen={checkoutOpen}
           onClose={() => setCheckoutOpen(false)}
           branch={effectiveBranch}
           activeShift={activeShift}
           customer={selectedCustomer}
           selectedOutlet={selectedOutlet}
+          linkedFieldOrder={linkedFieldOrder}
+          staffDirectory={staffDirectory}
           saleType={saleType}
           items={computedLines}
           subtotal={subtotal}
@@ -1351,5 +1594,20 @@ export default function PosTerminalPage() {
         <DeliveryChalanModal receipt={activeReceipt} onClose={handleNewSale} />
       )}
     </AppShell>
+  );
+}
+
+export default function PosTerminalPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-[#0b1120] text-slate-400 gap-2">
+          <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
+          <span className="text-sm">Loading POS Terminal...</span>
+        </div>
+      }
+    >
+      <PosTerminalContent />
+    </Suspense>
   );
 }

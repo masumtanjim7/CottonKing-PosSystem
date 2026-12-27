@@ -35,6 +35,20 @@ class BranchSerializer(serializers.ModelSerializer):
         read_only_fields = ("id", "created_at", "updated_at")
 
 
+class StaffDirectoryOptionSerializer(serializers.ModelSerializer):
+    username = serializers.CharField(source="user.username", read_only=True)
+    name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = StaffProfile
+        fields = ("id", "name", "username", "role", "employee_code")
+        read_only_fields = fields
+
+    def get_name(self, obj) -> str:
+        full = f"{obj.user.first_name} {obj.user.last_name}".strip()
+        return full or obj.user.username
+
+
 class UserSummarySerializer(serializers.ModelSerializer):
     class Meta:
         model = User
@@ -397,3 +411,17 @@ class BusinessSettingSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = ("id", "created_at", "updated_at")
+
+
+class StaffDirectoryOptionSerializer(serializers.ModelSerializer):
+    username = serializers.CharField(source="user.username", read_only=True)
+    name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = StaffProfile
+        fields = ("id", "name", "username", "role", "employee_code")
+        read_only_fields = fields
+
+    def get_name(self, obj) -> str:
+        full = f"{obj.user.first_name} {obj.user.last_name}".strip()
+        return full or obj.user.username

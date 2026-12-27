@@ -3,6 +3,8 @@ from django.contrib import admin
 from .models import (
     CashRegisterShift,
     CustomerPayment,
+    FieldOrder,
+    FieldOrderItem,
     Purchase,
     PurchaseItem,
     Sale,
@@ -58,6 +60,40 @@ class PurchaseAdmin(admin.ModelAdmin):
     inlines = [PurchaseItemInline]
 
 
+class FieldOrderItemInline(admin.TabularInline):
+    model = FieldOrderItem
+    extra = 1
+    autocomplete_fields = ("variant",)
+    fields = ("variant", "scanned_barcode", "quantity", "trade_price", "mrp", "line_total")
+
+
+@admin.register(FieldOrder)
+class FieldOrderAdmin(admin.ModelAdmin):
+    list_display = (
+        "order_number",
+        "customer",
+        "outlet",
+        "order_taker",
+        "po_number",
+        "status",
+        "is_dismissed_from_display",
+        "total_estimated_amount",
+        "created_at",
+    )
+    list_filter = ("status", "is_dismissed_from_display", "customer", "created_at")
+    search_fields = (
+        "order_number",
+        "po_number",
+        "customer__name",
+        "outlet__name",
+        "order_taker__user__username",
+        "notes",
+    )
+    autocomplete_fields = ("customer", "outlet", "order_taker")
+    readonly_fields = ("id", "created_at", "updated_at")
+    inlines = [FieldOrderItemInline]
+
+
 class SaleItemInline(admin.TabularInline):
     model = SaleItem
     extra = 0
@@ -76,18 +112,20 @@ class SaleAdmin(admin.ModelAdmin):
     list_display = (
         "invoice_number",
         "chalan_number",
+        "field_order",
+        "po_number",
         "branch",
         "customer",
         "outlet",
-        "cashier",
+        "order_taker",
+        "packer",
+        "delivery_staff",
         "sale_type",
         "total_amount",
         "paid_amount",
         "due_amount",
         "status",
         "delivery_status",
-        "is_offline_synced",
-        "has_stock_discrepancy",
         "sold_at",
     )
     list_filter = (
@@ -102,6 +140,8 @@ class SaleAdmin(admin.ModelAdmin):
     search_fields = (
         "invoice_number",
         "chalan_number",
+        "po_number",
+        "field_order__order_number",
         "client_sale_uuid",
         "customer__name",
         "customer__phone",
@@ -110,7 +150,17 @@ class SaleAdmin(admin.ModelAdmin):
         "notes",
     )
     date_hierarchy = "sold_at"
-    autocomplete_fields = ("branch", "shift", "customer", "outlet", "cashier")
+    autocomplete_fields = (
+        "branch",
+        "shift",
+        "customer",
+        "outlet",
+        "cashier",
+        "field_order",
+        "order_taker",
+        "packer",
+        "delivery_staff",
+    )
     readonly_fields = ("id", "created_at", "updated_at")
     inlines = [SaleItemInline, SalePaymentInline]
 

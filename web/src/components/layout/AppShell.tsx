@@ -8,6 +8,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Crown,
   LayoutDashboard,
   Loader2,
@@ -26,8 +27,9 @@ import {
   X,
 } from "lucide-react";
 
+import api from "@/lib/api";
 import { isSuperAdmin, useAuthStore } from "@/store/authStore";
-import type { StaffRole } from "@/types/pos";
+import type { FieldOrderAPI, PaginatedResponse, StaffRole } from "@/types/pos";
 
 interface NavItem {
   label: string;
@@ -38,6 +40,7 @@ interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { label: "POS Terminal", href: "/pos", icon: ShoppingCart },
+  { label: "Field Orders", href: "/orders", icon: ClipboardList },
   { label: "Products", href: "/products", icon: Package },
   { label: "Inventory", href: "/inventory", icon: ArrowLeftRight },
   { label: "Sales & Returns", href: "/sales", icon: ReceiptText },
@@ -95,6 +98,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
   const isOnline = useSyncExternalStore(
     subscribeOnlineStatus,
     getOnlineSnapshot,
@@ -110,6 +114,45 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
     void fetchMe();
     void fetchBranches();
   }, [hasHydrated, isAuthenticated, accessToken, fetchMe, fetchBranches, router]);
+
+  // Poll live active pending field orders every 30s for the sidebar pulsing amber badge
+  useEffect(() => {
+    if (!hasHydrated || !isAuthenticated || !accessToken || !isOnline) return;
+    let active = true;
+
+    const loadPendingCount = async () => {
+      try {
+        const { data } = await api.get<PaginatedResponse<FieldOrderAPI>>(
+          "/transactions/field-orders/",
+          { params: { active_queue: true } }
+        );
+        if (active) {
+          setPendingOrdersCount(typeof data.count === "number" ? data.count : 0);
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+
+    void loadPendingCount();
+    const intervalId = window.setInterval(() => {
+      void loadPendingCount();
+    }, 30000);
+
+    const onOrdersChanged = () => {
+      void loadPendingCount();
+    };
+    window.addEventListener("cottonking:field-orders-changed", onOrdersChanged);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener(
+        "cottonking:field-orders-changed",
+        onOrdersChanged
+      );
+    };
+  }, [hasHydrated, isAuthenticated, accessToken, isOnline]);
 
   function handleLogout() {
     logout();
@@ -208,13 +251,14 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
               item.href === "/staff" && !superAdmin ? "Staff Directory" : item.label;
             const isActive =
               pathname === item.href || pathname.startsWith(`${item.href}/`);
+            const isOrdersItem = item.href === "/orders";
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
                 title={collapsed ? navLabel : undefined}
-                className={`group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                className={`relative group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                   isActive
                     ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 shadow-sm"
                     : "text-slate-400 border border-transparent hover:bg-slate-800/70 hover:text-slate-100"
@@ -227,7 +271,18 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
                       : "text-slate-400 group-hover:text-slate-200"
                   }`}
                 />
-                {!collapsed && <span className="truncate">{navLabel}</span>}
+                {!collapsed && (
+                  <span className="truncate flex-1">{navLabel}</span>
+                )}
+                {isOrdersItem && pendingOrdersCount > 0 && !collapsed && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 animate-pulse">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    {pendingOrdersCount}
+                  </span>
+                )}
+                {isOrdersItem && pendingOrdersCount > 0 && collapsed && (
+                  <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-amber-400 animate-pulse ring-2 ring-[#0f172a]" />
+                )}
               </Link>
             );
           })}

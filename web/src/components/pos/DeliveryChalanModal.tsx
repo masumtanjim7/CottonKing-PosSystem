@@ -2,6 +2,7 @@
 
 import { Printer, X } from "lucide-react";
 
+import Code128Svg from "@/components/pos/Code128Svg";
 import type { ReceiptData } from "@/types/pos";
 
 interface DeliveryChalanModalProps {
@@ -85,11 +86,20 @@ export default function DeliveryChalanModal({
                 )}
               </div>
 
-              <div className="text-right">
+              <div className="text-right flex flex-col items-end">
                 <div className="inline-block border-2 border-slate-900 px-3 py-1 text-sm font-extrabold uppercase tracking-widest">
                   DELIVERY CHALAN
                 </div>
-                <div className="mt-2.5 space-y-0.5 font-mono text-xs">
+                {(receipt.chalan_number || receipt.invoice_number) && (
+                  <div className="mt-2">
+                    <Code128Svg
+                      value={receipt.chalan_number || receipt.invoice_number}
+                      height={36}
+                      className="w-44 h-10"
+                    />
+                  </div>
+                )}
+                <div className="mt-1.5 space-y-0.5 font-mono text-xs">
                   <div>
                     <span className="text-slate-600">Chalan #: </span>
                     <strong>{receipt.chalan_number || "N/A"}</strong>
@@ -98,6 +108,18 @@ export default function DeliveryChalanModal({
                     <span className="text-slate-600">Invoice Ref: </span>
                     <strong>{receipt.invoice_number}</strong>
                   </div>
+                  {receipt.field_order_number && (
+                    <div>
+                      <span className="text-slate-600">Order #: </span>
+                      <strong>{receipt.field_order_number}</strong>
+                    </div>
+                  )}
+                  {receipt.po_number && (
+                    <div>
+                      <span className="text-slate-600">PO #: </span>
+                      <strong>{receipt.po_number}</strong>
+                    </div>
+                  )}
                   <div>
                     <span className="text-slate-600">Date: </span>
                     <span>{formattedDate}</span>
@@ -132,22 +154,31 @@ export default function DeliveryChalanModal({
 
               <div className="border border-slate-300 rounded p-3.5 space-y-1">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  Transport &amp; Handover
+                  3-Staff Audit Trail &amp; Transport
                 </p>
                 <p className="text-xs">
-                  <span className="font-semibold">Delivery Status: </span>
-                  <span className="font-mono font-bold">
-                    {receipt.delivery_status || "PENDING"}
+                  <span className="font-semibold">Order Taker: </span>
+                  <span>{receipt.order_taker_name || "—"}</span>
+                </p>
+                <p className="text-xs">
+                  <span className="font-semibold">Packer (Mal Namano): </span>
+                  <span>{receipt.packer_name || "—"}</span>
+                </p>
+                <p className="text-xs">
+                  <span className="font-semibold">Delivery Person: </span>
+                  <span>
+                    {receipt.delivery_staff_name ||
+                      receipt.delivered_by ||
+                      "_______________________"}
                   </span>
-                </p>
-                <p className="text-xs">
-                  <span className="font-semibold">Delivered By: </span>
-                  <span>{receipt.delivered_by || "_______________________"}</span>
                 </p>
                 <p className="text-xs">
                   <span className="font-semibold">Vehicle No: </span>
                   <span className="font-mono">
                     {receipt.vehicle_no || "_______________________"}
+                  </span>
+                  <span className="ml-2 font-mono font-bold">
+                    [{receipt.delivery_status || "PENDING"}]
                   </span>
                 </p>
               </div>

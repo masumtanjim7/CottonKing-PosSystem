@@ -20,6 +20,8 @@ from parties.models import Customer, Vendor
 from .models import (
     CashRegisterShift,
     CustomerPayment,
+    FieldOrder,
+    FieldOrderItem,
     Purchase,
     Sale,
     SaleItem,
@@ -67,6 +69,112 @@ def generate_chalan_number(sold_at=None) -> str:
         if suffix.isdigit():
             next_seq = int(suffix) + 1
     return f"{prefix}{next_seq:04d}"
+
+
+def generate_order_number(order_date=None) -> str:
+    dt = order_date or timezone.localdate()
+    prefix = f"ORD-{dt.strftime('%Y%m%d')}-"
+    last_order = (
+        FieldOrder.objects.filter(order_number__startswith=prefix)
+        .order_by("-order_number")
+        .values_list("order_number", flat=True)
+        .first()
+    )
+    next_seq = 1
+    if last_order:
+        suffix = last_order[len(prefix):]
+        if suffix.isdigit():
+            next_seq = int(suffix) + 1
+    return f"{prefix}{next_seq:04d}"
+
+
+@transaction.atomic
+def create_field_order(validated_data: dict, user) -> FieldOrder:
+    customer = validated_data["customer"]
+    outlet = validated_data.get("outlet")
+    if outlet is not None and outlet.customer_id != customer.id:
+        raise ValueError("Selected outlet does not belong to the selected customer.")
+
+    items_data = validated_data.get("items") or []
+    if not items_data:
+        raise ValueError("A field order must contain at least one item.")
+
+    order_taker = validated_data.get("order_taker") or get_or_create_staff_profile(user)
+    po_number = (validated_data.get("po_number") or "").strip()
+    notes = validated_data.get("notes", "")
+
+    prepared_items = []
+    total_estimated = Decimal("0.00")
+    for raw in items_data:
+        variant = raw["variant"]
+        qty = int(raw["quantity"])
+        if qty <= 0:
+            raise ValueError("Order item quantity must be positive.")
+
+        tp = raw.get("trade_price")
+        if tp is None:
+            tp = (
+                variant.trade_price
+                if variant.trade_price > Decimal("0.00")
+                else (
+                    variant.wholesale_price
+                    if variant.wholesale_price > Decimal("0.00")
+                    else (variant.mrp if variant.mrp > Decimal("0.00") else variant.retail_price)
+                )
+            )
+        tp = _q(tp)
+
+        mrp_val = raw.get("mrp")
+        if mrp_val is None:
+            mrp_val = variant.mrp if variant.mrp > Decimal("0.00") else variant.retail_price
+        mrp_val = _q(mrp_val)
+
+        line_total = _q(tp * qty)
+        total_estimated += line_total
+        prepared_items.append(
+            {
+                "variant": variant,
+                "scanned_barcode": (raw.get("scanned_barcode") or "").strip(),
+                "quantity": qty,
+                "trade_price": tp,
+                "mrp": mrp_val,
+                "line_total": line_total,
+            }
+        )
+
+    total_estimated = _q(total_estimated)
+    order = None
+    for _ in range(5):
+        order_number = generate_order_number()
+        try:
+            with transaction.atomic():
+                order = FieldOrder.objects.create(
+                    order_number=order_number,
+                    customer=customer,
+                    outlet=outlet,
+                    order_taker=order_taker,
+                    po_number=po_number,
+                    status=FieldOrder.Status.PENDING,
+                    is_dismissed_from_display=False,
+                    notes=notes,
+                    total_estimated_amount=total_estimated,
+                )
+            break
+        except IntegrityError:
+            continue
+
+    if order is None:
+        raise ValueError("Unable to generate a unique field order number. Please retry.")
+
+    FieldOrderItem.objects.bulk_create(
+        [FieldOrderItem(order=order, **item) for item in prepared_items]
+    )
+
+    return (
+        FieldOrder.objects.select_related("customer", "outlet", "order_taker__user")
+        .prefetch_related("items__variant__product", "chalans")
+        .get(pk=order.pk)
+    )
 
 
 def generate_payment_receipt_number(payment_date=None) -> str:
@@ -231,7 +339,17 @@ def complete_sale(validated_data: dict, user) -> Sale:
     client_sale_uuid = validated_data.get("client_sale_uuid")
     if client_sale_uuid is not None:
         existing = (
-            Sale.objects.select_related("branch", "shift", "customer", "outlet", "cashier__user")
+            Sale.objects.select_related(
+                "branch",
+                "shift",
+                "customer",
+                "outlet",
+                "cashier__user",
+                "field_order",
+                "order_taker__user",
+                "packer__user",
+                "delivery_staff__user",
+            )
             .prefetch_related("items__variant__product", "payments")
             .filter(client_sale_uuid=client_sale_uuid)
             .first()
@@ -249,8 +367,21 @@ def complete_sale(validated_data: dict, user) -> Sale:
         raise ValueError("No default warehouse configured for sale.")
 
     shift = validated_data.get("shift")
-    customer = validated_data.get("customer")
-    outlet = validated_data.get("outlet")
+    field_order = validated_data.get("field_order")
+    locked_field_order = None
+    if field_order is not None:
+        locked_field_order = (
+            FieldOrder.objects.select_for_update(of=("self",))
+            .select_related("customer", "outlet", "order_taker")
+            .get(pk=field_order.pk)
+        )
+
+    customer = validated_data.get("customer") or (
+        locked_field_order.customer if locked_field_order else None
+    )
+    outlet = validated_data.get("outlet") or (
+        locked_field_order.outlet if locked_field_order else None
+    )
     if outlet is not None:
         if customer is None:
             customer = outlet.customer
@@ -258,6 +389,15 @@ def complete_sale(validated_data: dict, user) -> Sale:
             raise ValueError("Selected outlet does not belong to the selected customer.")
 
     cashier = validated_data.get("cashier") or get_or_create_staff_profile(user)
+    order_taker = validated_data.get("order_taker") or (
+        locked_field_order.order_taker if locked_field_order else None
+    )
+    packer = validated_data.get("packer")
+    delivery_staff = validated_data.get("delivery_staff")
+    po_number = (validated_data.get("po_number") or "").strip()
+    if not po_number and locked_field_order is not None:
+        po_number = locked_field_order.po_number or ""
+
     sale_type = validated_data.get("sale_type", Sale.SaleType.RETAIL)
     sale_status = validated_data.get("status", Sale.Status.COMPLETED)
     is_offline_synced = bool(validated_data.get("is_offline_synced", False))
@@ -275,6 +415,9 @@ def complete_sale(validated_data: dict, user) -> Sale:
     if not delivery_address and outlet is not None:
         delivery_address = outlet.address or ""
     delivered_by = validated_data.get("delivered_by", "")
+    if not delivered_by and delivery_staff is not None:
+        full_del = f"{delivery_staff.user.first_name} {delivery_staff.user.last_name}".strip()
+        delivered_by = full_del or delivery_staff.user.username
     vehicle_no = validated_data.get("vehicle_no", "")
 
     if shift is not None and shift.branch_id != branch.id:
@@ -355,6 +498,11 @@ def complete_sale(validated_data: dict, user) -> Sale:
                     customer=customer,
                     outlet=outlet,
                     cashier=cashier,
+                    field_order=locked_field_order,
+                    po_number=po_number,
+                    order_taker=order_taker,
+                    packer=packer,
+                    delivery_staff=delivery_staff,
                     sale_type=sale_type,
                     subtotal=subtotal,
                     discount_amount=total_discount,
@@ -441,10 +589,27 @@ def complete_sale(validated_data: dict, user) -> Sale:
             locked_customer.credit_balance = _q(locked_customer.credit_balance + due_amount)
             locked_customer.save(update_fields=["credit_balance", "updated_at"])
 
+        if locked_field_order is not None:
+            locked_field_order.status = FieldOrder.Status.FULFILLED
+            locked_field_order.is_dismissed_from_display = True
+            locked_field_order.save(
+                update_fields=["status", "is_dismissed_from_display", "updated_at"]
+            )
+
         post_sale_entry(sale, user)
 
     return (
-        Sale.objects.select_related("branch", "shift", "customer", "outlet", "cashier__user")
+        Sale.objects.select_related(
+            "branch",
+            "shift",
+            "customer",
+            "outlet",
+            "cashier__user",
+            "field_order",
+            "order_taker__user",
+            "packer__user",
+            "delivery_staff__user",
+        )
         .prefetch_related("items__variant__product", "payments")
         .get(pk=sale.pk)
     )

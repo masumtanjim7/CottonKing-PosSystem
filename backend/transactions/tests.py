@@ -12,7 +12,7 @@ from core.models import Branch, StaffProfile
 from inventory.models import BranchStock, StockMovement
 from parties.models import Customer, CustomerOutlet, Vendor
 
-from .models import CashRegisterShift, CustomerPayment, Purchase, Sale, SaleReturn
+from .models import CashRegisterShift, CustomerPayment, FieldOrder, Purchase, Sale, SaleReturn
 
 User = get_user_model()
 
@@ -395,3 +395,117 @@ class TransactionsAPITest(TestCase):
         self.assertEqual(debit_line.debit, Decimal("1000.00"))
         self.assertEqual(credit_line.account.code, "1100")
         self.assertEqual(credit_line.credit, Decimal("1000.00"))
+
+    def test_field_order_queue_dismiss_restore_fulfillment_and_chalan_lookup(self):
+        self.client.force_authenticate(user=self.admin)
+
+        # Ensure stock exists for sale fulfillment
+        BranchStock.objects.update_or_create(
+            branch=self.branch,
+            variant=self.variant,
+            defaults={"quantity": 100},
+        )
+        outlet = CustomerOutlet.objects.create(
+            customer=self.customer,
+            name="Shwapno Uttara",
+            outlet_code="SHW-UTR",
+            address="Sector 7, Uttara, Dhaka",
+        )
+        packer_user = User.objects.create_user(
+            username="packer_karim", first_name="Karim", last_name="Miah", password="password123"
+        )
+        delivery_user = User.objects.create_user(
+            username="driver_jamal", first_name="Jamal", last_name="Uddin", password="password123"
+        )
+
+        # 1. Create a Field Order
+        ord_resp = self.client.post(
+            "/api/v1/transactions/field-orders/",
+            {
+                "customer": str(self.customer.id),
+                "outlet": str(outlet.id),
+                "order_taker": str(self.cashier.staff_profile.id),
+                "po_number": "PO-SHW-9901",
+                "notes": "Urgent morning drop",
+                "items": [
+                    {
+                        "variant": str(self.variant.id),
+                        "scanned_barcode": "3310001",
+                        "quantity": 10,
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(ord_resp.status_code, status.HTTP_201_CREATED)
+        order_id = ord_resp.data["id"]
+        self.assertTrue(ord_resp.data["order_number"].startswith("ORD-"))
+        self.assertEqual(ord_resp.data["status"], FieldOrder.Status.PENDING)
+        self.assertEqual(ord_resp.data["total_estimated_amount"], "4000.00")
+
+        # Active queue returns the order
+        q_resp = self.client.get("/api/v1/transactions/field-orders/?active_queue=true")
+        self.assertEqual(q_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(q_resp.data["count"], 1)
+
+        # Dismiss hides from active queue but preserves history
+        dis_resp = self.client.post(f"/api/v1/transactions/field-orders/{order_id}/dismiss/")
+        self.assertEqual(dis_resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(dis_resp.data["is_dismissed_from_display"])
+        self.assertEqual(
+            self.client.get("/api/v1/transactions/field-orders/?active_queue=true").data["count"],
+            0,
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/transactions/field-orders/").data["count"],
+            1,
+        )
+
+        # Restore brings it back
+        res_resp = self.client.post(f"/api/v1/transactions/field-orders/{order_id}/restore/")
+        self.assertEqual(res_resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_resp.data["is_dismissed_from_display"])
+
+        # 2. Fulfill the Field Order via POS Sale with 3-staff audit trail
+        sale_resp = self.client.post(
+            "/api/v1/transactions/sales/",
+            {
+                "branch": str(self.branch.id),
+                "field_order": order_id,
+                "sale_type": "WHOLESALE",
+                "packer": str(packer_user.staff_profile.id),
+                "delivery_staff": str(delivery_user.staff_profile.id),
+                "items": [{"variant": str(self.variant.id), "quantity": 10}],
+                "payments": [{"method": "DUE", "amount": "4200.00"}],
+            },
+            format="json",
+        )
+        self.assertEqual(sale_resp.status_code, status.HTTP_201_CREATED)
+        chalan_no = sale_resp.data["chalan_number"]
+        self.assertEqual(str(sale_resp.data["field_order"]), str(order_id))
+        self.assertEqual(sale_resp.data["po_number"], "PO-SHW-9901")
+        self.assertEqual(str(sale_resp.data["order_taker"]), str(self.cashier.staff_profile.id))
+        self.assertEqual(sale_resp.data["packer_name"], "Karim Miah")
+        self.assertEqual(sale_resp.data["delivery_staff_name"], "Jamal Uddin")
+
+        # FieldOrder auto-marked FULFILLED and dismissed from active queue
+        order_obj = FieldOrder.objects.get(pk=order_id)
+        self.assertEqual(order_obj.status, FieldOrder.Status.FULFILLED)
+        self.assertTrue(order_obj.is_dismissed_from_display)
+
+        # 3. Lookup Chalan by chalan_number returns full audit trail
+        lookup_resp = self.client.get(
+            f"/api/v1/transactions/sales/lookup-chalan/?chalan={chalan_no}"
+        )
+        self.assertEqual(lookup_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(lookup_resp.data["field_order_number"], order_obj.order_number)
+        self.assertEqual(lookup_resp.data["po_number"], "PO-SHW-9901")
+        self.assertEqual(lookup_resp.data["packer_name"], "Karim Miah")
+        self.assertEqual(lookup_resp.data["delivery_staff_name"], "Jamal Uddin")
+        self.assertEqual(lookup_resp.data["outlet_name"], "Shwapno Uttara")
+
+        # 4. Staff directory endpoint is accessible by cashiers too
+        self.client.force_authenticate(user=self.cashier)
+        dir_resp = self.client.get("/api/v1/core/staff/directory/")
+        self.assertEqual(dir_resp.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(len(dir_resp.data), 4)

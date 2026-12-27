@@ -4,12 +4,14 @@ from django.db import transaction
 from rest_framework import serializers
 
 from catalog.models import ProductVariant
-from core.models import Branch, get_default_warehouse
+from core.models import Branch, StaffProfile, get_default_warehouse
 from parties.models import Customer, CustomerOutlet
 
 from .models import (
     CashRegisterShift,
     CustomerPayment,
+    FieldOrder,
+    FieldOrderItem,
     Purchase,
     PurchaseItem,
     Sale,
@@ -24,6 +26,13 @@ TWO_PLACES = Decimal("0.01")
 
 def _q(val: Decimal) -> Decimal:
     return Decimal(val).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+
+
+def _staff_display_name(staff: StaffProfile | None) -> str | None:
+    if staff is None:
+        return None
+    full = f"{staff.user.first_name} {staff.user.last_name}".strip()
+    return full or staff.user.username
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +291,131 @@ class PurchaseSerializer(serializers.ModelSerializer):
 
 
 # ---------------------------------------------------------------------------
+# Field Orders (B2B Sales Rep Orders & Central PC Queue)
+# ---------------------------------------------------------------------------
+
+
+class FieldOrderItemSerializer(serializers.ModelSerializer):
+    sku = serializers.CharField(source="variant.sku", read_only=True)
+    product_name = serializers.CharField(source="variant.product.name", read_only=True)
+    size = serializers.CharField(source="variant.size", read_only=True)
+    color = serializers.CharField(source="variant.color", read_only=True)
+    pack_size = serializers.CharField(source="variant.pack_size", read_only=True)
+
+    class Meta:
+        model = FieldOrderItem
+        fields = (
+            "id",
+            "variant",
+            "sku",
+            "product_name",
+            "size",
+            "color",
+            "pack_size",
+            "scanned_barcode",
+            "quantity",
+            "trade_price",
+            "mrp",
+            "line_total",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class FieldOrderSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    customer_phone = serializers.CharField(source="customer.phone", read_only=True)
+    customer_barcode_prefix = serializers.CharField(
+        source="customer.barcode_prefix",
+        read_only=True,
+    )
+    outlet_name = serializers.CharField(source="outlet.name", read_only=True, default=None)
+    outlet_code = serializers.CharField(source="outlet.outlet_code", read_only=True, default=None)
+    outlet_address = serializers.CharField(source="outlet.address", read_only=True, default=None)
+    order_taker_name = serializers.SerializerMethodField()
+    chalan_numbers = serializers.SerializerMethodField()
+    items = FieldOrderItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = FieldOrder
+        fields = (
+            "id",
+            "order_number",
+            "customer",
+            "customer_name",
+            "customer_phone",
+            "customer_barcode_prefix",
+            "outlet",
+            "outlet_name",
+            "outlet_code",
+            "outlet_address",
+            "order_taker",
+            "order_taker_name",
+            "po_number",
+            "status",
+            "is_dismissed_from_display",
+            "notes",
+            "total_estimated_amount",
+            "chalan_numbers",
+            "items",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+    def get_order_taker_name(self, obj) -> str | None:
+        return _staff_display_name(obj.order_taker)
+
+    def get_chalan_numbers(self, obj) -> list[str]:
+        return [
+            s.chalan_number or s.invoice_number
+            for s in obj.chalans.all()
+            if s.chalan_number or s.invoice_number
+        ]
+
+
+class FieldOrderItemInputSerializer(serializers.Serializer):
+    variant = serializers.PrimaryKeyRelatedField(queryset=ProductVariant.objects.all())
+    scanned_barcode = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
+    quantity = serializers.IntegerField(min_value=1)
+    trade_price = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+    )
+    mrp = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+    )
+
+
+class FieldOrderCreateSerializer(serializers.Serializer):
+    customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all())
+    outlet = serializers.PrimaryKeyRelatedField(
+        queryset=CustomerOutlet.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    order_taker = serializers.PrimaryKeyRelatedField(
+        queryset=StaffProfile.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    po_number = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    items = FieldOrderItemInputSerializer(many=True)
+
+    def validate_items(self, value):
+        if not value:
+            raise serializers.ValidationError("At least one order item is required.")
+        return value
+
+
+# ---------------------------------------------------------------------------
 # Sales & Offline Sync
 # ---------------------------------------------------------------------------
 
@@ -290,6 +424,9 @@ class SaleItemSerializer(serializers.ModelSerializer):
     sku = serializers.CharField(source="variant.sku", read_only=True)
     barcode = serializers.CharField(source="variant.barcode", read_only=True)
     product_name = serializers.CharField(source="variant.product.name", read_only=True)
+    size = serializers.CharField(source="variant.size", read_only=True)
+    color = serializers.CharField(source="variant.color", read_only=True)
+    pack_size = serializers.CharField(source="variant.pack_size", read_only=True)
 
     class Meta:
         model = SaleItem
@@ -299,6 +436,9 @@ class SaleItemSerializer(serializers.ModelSerializer):
             "sku",
             "barcode",
             "product_name",
+            "size",
+            "color",
+            "pack_size",
             "quantity",
             "unit_price",
             "discount_amount",
@@ -329,6 +469,14 @@ class SaleSerializer(serializers.ModelSerializer):
         read_only=True,
         default=None,
     )
+    field_order_number = serializers.CharField(
+        source="field_order.order_number",
+        read_only=True,
+        default=None,
+    )
+    order_taker_name = serializers.SerializerMethodField()
+    packer_name = serializers.SerializerMethodField()
+    delivery_staff_name = serializers.SerializerMethodField()
     items = SaleItemSerializer(many=True, read_only=True)
     payments = SalePaymentSerializer(many=True, read_only=True)
 
@@ -351,6 +499,15 @@ class SaleSerializer(serializers.ModelSerializer):
             "outlet_code",
             "cashier",
             "cashier_username",
+            "field_order",
+            "field_order_number",
+            "po_number",
+            "order_taker",
+            "order_taker_name",
+            "packer",
+            "packer_name",
+            "delivery_staff",
+            "delivery_staff_name",
             "sale_type",
             "subtotal",
             "discount_amount",
@@ -374,6 +531,15 @@ class SaleSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = fields
+
+    def get_order_taker_name(self, obj) -> str | None:
+        return _staff_display_name(obj.order_taker)
+
+    def get_packer_name(self, obj) -> str | None:
+        return _staff_display_name(obj.packer)
+
+    def get_delivery_staff_name(self, obj) -> str | None:
+        return _staff_display_name(obj.delivery_staff)
 
 
 class SaleItemInputSerializer(serializers.Serializer):
@@ -428,6 +594,27 @@ class SaleCreateSerializer(serializers.Serializer):
     )
     outlet = serializers.PrimaryKeyRelatedField(
         queryset=CustomerOutlet.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    field_order = serializers.PrimaryKeyRelatedField(
+        queryset=FieldOrder.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    po_number = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
+    order_taker = serializers.PrimaryKeyRelatedField(
+        queryset=StaffProfile.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    packer = serializers.PrimaryKeyRelatedField(
+        queryset=StaffProfile.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    delivery_staff = serializers.PrimaryKeyRelatedField(
+        queryset=StaffProfile.objects.all(),
         required=False,
         allow_null=True,
     )

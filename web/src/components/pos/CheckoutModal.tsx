@@ -14,6 +14,7 @@ import {
   Smartphone,
   Trash2,
   Truck,
+  UserCheck,
   Wallet,
   WifiOff,
   X,
@@ -32,11 +33,13 @@ import type {
   CashRegisterShift,
   CustomerOutletAPI,
   DeliveryStatus,
+  FieldOrderAPI,
   PaymentMethod,
   ReceiptData,
   SaleCreatePayload,
   SaleResponse,
   SaleType,
+  StaffDirectoryOption,
 } from "@/types/pos";
 
 export interface CheckoutCartLine {
@@ -82,6 +85,8 @@ interface CheckoutModalProps {
   activeShift: CashRegisterShift | null;
   customer: LocalCustomer | null;
   selectedOutlet: CustomerOutletAPI | null;
+  linkedFieldOrder?: FieldOrderAPI | null;
+  staffDirectory?: StaffDirectoryOption[];
   saleType: SaleType;
   items: CheckoutCartLine[];
   subtotal: number;
@@ -102,6 +107,8 @@ export default function CheckoutModal({
   activeShift,
   customer,
   selectedOutlet,
+  linkedFieldOrder = null,
+  staffDirectory = [],
   saleType,
   items,
   subtotal,
@@ -125,15 +132,25 @@ export default function CheckoutModal({
     },
   ]);
 
+  // Order Linkup & 3-Staff Audit Trail
+  const [poNumber, setPoNumber] = useState(linkedFieldOrder?.po_number || "");
+  const [orderTakerId, setOrderTakerId] = useState(
+    linkedFieldOrder?.order_taker || ""
+  );
+  const [packerId, setPackerId] = useState("");
+  const [deliveryStaffId, setDeliveryStaffId] = useState("");
+
   // Collapsible B2B Delivery / Chalan Info
   const [deliveryOpen, setDeliveryOpen] = useState(
-    saleType === "WHOLESALE" || Boolean(selectedOutlet)
+    saleType === "WHOLESALE" ||
+      Boolean(selectedOutlet) ||
+      Boolean(linkedFieldOrder)
   );
   const [deliveryStatus, setDeliveryStatus] = useState<DeliveryStatus>(
     saleType === "WHOLESALE" ? "PENDING" : "DELIVERED"
   );
   const [deliveryAddress, setDeliveryAddress] = useState(
-    selectedOutlet?.address || ""
+    selectedOutlet?.address || linkedFieldOrder?.outlet_address || ""
   );
   const [deliveredBy, setDeliveredBy] = useState("");
   const [vehicleNo, setVehicleNo] = useState("");
@@ -208,6 +225,12 @@ export default function CheckoutModal({
     ]);
   }
 
+  function lookupStaffName(id: string): string | null {
+    if (!id) return null;
+    const found = staffDirectory.find((s) => s.id === id);
+    return found ? found.name : null;
+  }
+
   function buildReceipt(
     clientSaleUuid: string,
     invoiceNumber: string,
@@ -218,11 +241,30 @@ export default function CheckoutModal({
       method: PaymentMethod;
       amount: number;
       reference_no: string;
-    }>
+    }>,
+    serverSale?: SaleResponse
   ): ReceiptData {
+    const resolvedOrderTakerName =
+      serverSale?.order_taker_name ??
+      lookupStaffName(orderTakerId) ??
+      linkedFieldOrder?.order_taker_name ??
+      null;
+    const resolvedPackerName =
+      serverSale?.packer_name ?? lookupStaffName(packerId);
+    const resolvedDeliveryStaffName =
+      serverSale?.delivery_staff_name ?? lookupStaffName(deliveryStaffId);
+
     return {
       invoice_number: invoiceNumber,
       chalan_number: chalanNumber,
+      field_order_number:
+        serverSale?.field_order_number ??
+        linkedFieldOrder?.order_number ??
+        null,
+      po_number: serverSale?.po_number ?? poNumber.trim(),
+      order_taker_name: resolvedOrderTakerName,
+      packer_name: resolvedPackerName,
+      delivery_staff_name: resolvedDeliveryStaffName,
       is_offline: isOffline,
       client_sale_uuid: clientSaleUuid,
       sold_at: soldAt,
@@ -231,10 +273,16 @@ export default function CheckoutModal({
       cashier_name: cashierName,
       customer_name: customer?.name || "Walk-in Customer",
       customer_phone: customer?.phone || "",
-      outlet_name: selectedOutlet?.name || null,
+      outlet_name:
+        selectedOutlet?.name || linkedFieldOrder?.outlet_name || null,
       delivery_status: deliveryStatus,
-      delivery_address: deliveryAddress.trim() || selectedOutlet?.address || "",
-      delivered_by: deliveredBy.trim(),
+      delivery_address:
+        deliveryAddress.trim() ||
+        selectedOutlet?.address ||
+        linkedFieldOrder?.outlet_address ||
+        "",
+      delivered_by:
+        deliveredBy.trim() || resolvedDeliveryStaffName || "",
       vehicle_no: vehicleNo.trim(),
       sale_type: saleType,
       items: items.map((line) => ({
@@ -317,12 +365,22 @@ export default function CheckoutModal({
       shift: activeShift?.id ?? null,
       customer: customer?.id ?? null,
       outlet: selectedOutlet?.id ?? null,
+      field_order: linkedFieldOrder?.id ?? null,
+      po_number: poNumber.trim(),
+      order_taker: orderTakerId || null,
+      packer: packerId || null,
+      delivery_staff: deliveryStaffId || null,
       sale_type: saleType,
       discount_amount: orderDiscount.toFixed(2),
       status: "COMPLETED",
       delivery_status: deliveryStatus,
-      delivery_address: deliveryAddress.trim() || selectedOutlet?.address || "",
-      delivered_by: deliveredBy.trim(),
+      delivery_address:
+        deliveryAddress.trim() ||
+        selectedOutlet?.address ||
+        linkedFieldOrder?.outlet_address ||
+        "",
+      delivered_by:
+        deliveredBy.trim() || lookupStaffName(deliveryStaffId) || "",
       vehicle_no: vehicleNo.trim(),
       is_offline_synced: !isOnline,
       sold_at: soldAtIso,
@@ -375,7 +433,8 @@ export default function CheckoutModal({
         data.chalan_number,
         false,
         data.sold_at || soldAtIso,
-        apiPayments
+        apiPayments,
+        data
       );
       onSaleCompleted(receipt, false);
     } catch (err) {
@@ -614,6 +673,97 @@ export default function CheckoutModal({
                 )}
               </div>
             ))}
+          </div>
+
+          {/* Order Linkup & 3-Staff Audit Trail */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                <UserCheck className="h-4 w-4" />
+                <span>Order Reference &amp; 3-Staff Audit Trail</span>
+              </span>
+              {linkedFieldOrder && (
+                <span className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                  Order: {linkedFieldOrder.order_number}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                  Client PO Number
+                </label>
+                <input
+                  type="text"
+                  value={poNumber}
+                  onChange={(e) => setPoNumber(e.target.value)}
+                  placeholder="e.g. PO-SHW-1042"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                  Order Taker (Sales Rep)
+                </label>
+                <select
+                  value={orderTakerId}
+                  onChange={(e) => setOrderTakerId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                >
+                  <option value="">Select Order Taker...</option>
+                  {staffDirectory.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                  Packer / Mal Namano Staff
+                </label>
+                <select
+                  value={packerId}
+                  onChange={(e) => setPackerId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                >
+                  <option value="">Select Packer...</option>
+                  {staffDirectory.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                  Delivery Person
+                </label>
+                <select
+                  value={deliveryStaffId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setDeliveryStaffId(nextId);
+                    const picked = staffDirectory.find((s) => s.id === nextId);
+                    if (picked && !deliveredBy.trim()) {
+                      setDeliveredBy(picked.name);
+                    }
+                  }}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                >
+                  <option value="">Select Delivery Person...</option>
+                  {staffDirectory.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
           </div>
 
           {/* Collapsible Delivery / Chalan Info */}

@@ -1,4 +1,7 @@
-from drf_spectacular.utils import extend_schema
+import django_filters
+from django.db.models import Q
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -13,11 +16,20 @@ from core.permissions import (
     is_manager_or_admin,
 )
 
-from .models import CashRegisterShift, CustomerPayment, Purchase, Sale, SaleReturn
+from .models import (
+    CashRegisterShift,
+    CustomerPayment,
+    FieldOrder,
+    Purchase,
+    Sale,
+    SaleReturn,
+)
 from .serializers import (
     CashRegisterShiftSerializer,
     CustomerPaymentCreateSerializer,
     CustomerPaymentSerializer,
+    FieldOrderCreateSerializer,
+    FieldOrderSerializer,
     PurchaseSerializer,
     SaleBatchSyncResponseSerializer,
     SaleBatchSyncSerializer,
@@ -33,12 +45,36 @@ from .serializers import (
 from .services import (
     close_shift,
     complete_sale,
+    create_field_order,
     open_shift,
     process_sale_return,
     receive_purchase,
     record_customer_payment,
     void_sale,
 )
+
+
+class FieldOrderFilter(django_filters.FilterSet):
+    active_queue = django_filters.BooleanFilter(method="filter_active_queue")
+
+    class Meta:
+        model = FieldOrder
+        fields = [
+            "status",
+            "customer",
+            "outlet",
+            "order_taker",
+            "is_dismissed_from_display",
+            "active_queue",
+        ]
+
+    def filter_active_queue(self, queryset, name, value):
+        if value is True:
+            return queryset.filter(
+                status=FieldOrder.Status.PENDING,
+                is_dismissed_from_display=False,
+            )
+        return queryset
 
 
 @extend_schema(tags=["Shifts"])
@@ -155,6 +191,75 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         )
 
 
+@extend_schema(tags=["Field Orders"])
+class FieldOrderViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    queryset = (
+        FieldOrder.objects.select_related("customer", "outlet", "order_taker__user")
+        .prefetch_related("items__variant__product", "chalans")
+        .all()
+    )
+    serializer_class = FieldOrderSerializer
+    permission_classes = [IsAuthenticated]
+    filterset_class = FieldOrderFilter
+    search_fields = [
+        "order_number",
+        "po_number",
+        "customer__name",
+        "customer__phone",
+        "outlet__name",
+        "outlet__outlet_code",
+        "order_taker__user__username",
+        "order_taker__user__first_name",
+        "notes",
+    ]
+    ordering_fields = ["created_at", "total_estimated_amount", "status"]
+
+    @extend_schema(request=FieldOrderCreateSerializer, responses={201: FieldOrderSerializer})
+    def create(self, request, *args, **kwargs):
+        serializer = FieldOrderCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            order = create_field_order(serializer.validated_data, request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(FieldOrderSerializer(order).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(request=None, responses={200: FieldOrderSerializer})
+    @action(detail=True, methods=["post"], url_path="dismiss")
+    def dismiss_action(self, request, pk=None):
+        order = self.get_object()
+        order.is_dismissed_from_display = True
+        order.save(update_fields=["is_dismissed_from_display", "updated_at"])
+        return Response(FieldOrderSerializer(order).data, status=status.HTTP_200_OK)
+
+    @extend_schema(request=None, responses={200: FieldOrderSerializer})
+    @action(detail=True, methods=["post"], url_path="restore")
+    def restore_action(self, request, pk=None):
+        order = self.get_object()
+        order.is_dismissed_from_display = False
+        order.save(update_fields=["is_dismissed_from_display", "updated_at"])
+        return Response(FieldOrderSerializer(order).data, status=status.HTTP_200_OK)
+
+    @extend_schema(request=None, responses={200: FieldOrderSerializer})
+    @action(detail=True, methods=["post"], url_path="cancel")
+    def cancel_action(self, request, pk=None):
+        order = self.get_object()
+        if order.status == FieldOrder.Status.FULFILLED:
+            return Response(
+                {"detail": "Fulfilled orders cannot be cancelled."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        order.status = FieldOrder.Status.CANCELLED
+        order.is_dismissed_from_display = True
+        order.save(update_fields=["status", "is_dismissed_from_display", "updated_at"])
+        return Response(FieldOrderSerializer(order).data, status=status.HTTP_200_OK)
+
+
 @extend_schema(tags=["Sales"])
 class SaleViewSet(
     mixins.CreateModelMixin,
@@ -163,7 +268,17 @@ class SaleViewSet(
     viewsets.GenericViewSet,
 ):
     queryset = (
-        Sale.objects.select_related("branch", "shift", "customer", "outlet", "cashier__user")
+        Sale.objects.select_related(
+            "branch",
+            "shift",
+            "customer",
+            "outlet",
+            "cashier__user",
+            "field_order",
+            "order_taker__user",
+            "packer__user",
+            "delivery_staff__user",
+        )
         .prefetch_related("items__variant__product", "payments")
         .all()
     )
@@ -175,6 +290,10 @@ class SaleViewSet(
         "customer",
         "outlet",
         "cashier",
+        "field_order",
+        "order_taker",
+        "packer",
+        "delivery_staff",
         "sale_type",
         "status",
         "delivery_status",
@@ -184,6 +303,8 @@ class SaleViewSet(
     search_fields = [
         "invoice_number",
         "chalan_number",
+        "po_number",
+        "field_order__order_number",
         "customer__name",
         "customer__phone",
         "outlet__name",
@@ -288,6 +409,38 @@ class SaleViewSet(
             updated_fields.append("updated_at")
             sale.save(update_fields=updated_fields)
 
+        return Response(SaleSerializer(sale).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="chalan",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description="Chalan number (e.g. CH-20261228-0001) or Invoice number.",
+            )
+        ],
+        responses={200: SaleSerializer},
+    )
+    @action(detail=False, methods=["get"], url_path="lookup-chalan")
+    def lookup_chalan_action(self, request):
+        code = (request.query_params.get("chalan") or "").strip()
+        if not code:
+            return Response(
+                {"detail": "Query parameter 'chalan' is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        sale = (
+            self.get_queryset()
+            .filter(Q(chalan_number__iexact=code) | Q(invoice_number__iexact=code))
+            .first()
+        )
+        if sale is None:
+            return Response(
+                {"detail": f"No chalan found matching '{code}'."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         return Response(SaleSerializer(sale).data, status=status.HTTP_200_OK)
 
 

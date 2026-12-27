@@ -2,6 +2,7 @@
 
 import { Printer, X } from "lucide-react";
 
+import Code128Svg from "@/components/pos/Code128Svg";
 import { formatBDT } from "@/lib/format";
 import type { ReceiptData } from "@/types/pos";
 
@@ -90,13 +91,22 @@ export default function A4InvoiceModal({
                 )}
               </div>
 
-              <div className="text-right">
+              <div className="text-right flex flex-col items-end">
                 <div className="inline-block border-2 border-slate-900 px-3 py-1 text-sm font-extrabold uppercase tracking-widest">
                   {receipt.sale_type === "WHOLESALE"
                     ? "B2B TAX INVOICE"
                     : "TAX INVOICE"}
                 </div>
-                <div className="mt-2.5 space-y-0.5 font-mono text-xs">
+                {(receipt.chalan_number || receipt.invoice_number) && (
+                  <div className="mt-2">
+                    <Code128Svg
+                      value={receipt.chalan_number || receipt.invoice_number}
+                      height={36}
+                      className="w-44 h-10"
+                    />
+                  </div>
+                )}
+                <div className="mt-1.5 space-y-0.5 font-mono text-xs">
                   <div>
                     <span className="text-slate-600">Invoice #: </span>
                     <strong>{receipt.invoice_number}</strong>
@@ -105,6 +115,18 @@ export default function A4InvoiceModal({
                     <div>
                       <span className="text-slate-600">Chalan #: </span>
                       <strong>{receipt.chalan_number}</strong>
+                    </div>
+                  )}
+                  {receipt.field_order_number && (
+                    <div>
+                      <span className="text-slate-600">Order #: </span>
+                      <strong>{receipt.field_order_number}</strong>
+                    </div>
+                  )}
+                  {receipt.po_number && (
+                    <div>
+                      <span className="text-slate-600">PO #: </span>
+                      <strong>{receipt.po_number}</strong>
                     </div>
                   )}
                   <div>
@@ -148,10 +170,25 @@ export default function A4InvoiceModal({
                   <span className="font-semibold">Status: </span>
                   {receipt.delivery_status || "DELIVERED"}
                 </p>
-                {(receipt.delivered_by || receipt.vehicle_no) && (
+                <p className="text-xs text-slate-700 mt-0.5">
+                  <span className="font-semibold">Order Taker: </span>
+                  {receipt.order_taker_name || "—"} &bull;{" "}
+                  <span className="font-semibold">Packer: </span>
+                  {receipt.packer_name || "—"}
+                </p>
+                {(receipt.delivery_staff_name ||
+                  receipt.delivered_by ||
+                  receipt.vehicle_no) && (
                   <p className="text-xs text-slate-700 mt-0.5">
-                    {receipt.delivered_by ? `By: ${receipt.delivered_by}` : ""}
-                    {receipt.delivered_by && receipt.vehicle_no ? " • " : ""}
+                    {receipt.delivery_staff_name || receipt.delivered_by
+                      ? `Delivery: ${
+                          receipt.delivery_staff_name || receipt.delivered_by
+                        }`
+                      : ""}
+                    {(receipt.delivery_staff_name || receipt.delivered_by) &&
+                    receipt.vehicle_no
+                      ? " • "
+                      : ""}
                     {receipt.vehicle_no ? `Vehicle: ${receipt.vehicle_no}` : ""}
                   </p>
                 )}

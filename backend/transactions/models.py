@@ -23,6 +23,12 @@ def generate_return_number() -> str:
     return f"RET-{date_part}-{suffix}"
 
 
+def generate_fallback_order_number() -> str:
+    date_part = timezone.localdate().strftime("%Y%m%d")
+    suffix = uuid.uuid4().hex[:6].upper()
+    return f"ORD-{date_part}-{suffix}"
+
+
 class CashRegisterShift(TimeStampedModel):
     class Status(models.TextChoices):
         OPEN = "OPEN", "Open"
@@ -200,6 +206,105 @@ class PurchaseItem(TimeStampedModel):
         return f"{self.purchase.purchase_number}: {self.variant.sku} x {self.quantity}"
 
 
+class FieldOrder(TimeStampedModel):
+    """B2B field / sales-rep order queued on the Central PC for Chalan processing."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        FULFILLED = "FULFILLED", "Fulfilled"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    order_number = models.CharField(
+        max_length=32,
+        unique=True,
+        db_index=True,
+    )
+    customer = models.ForeignKey(
+        "parties.Customer",
+        on_delete=models.PROTECT,
+        related_name="field_orders",
+    )
+    outlet = models.ForeignKey(
+        "parties.CustomerOutlet",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="field_orders",
+    )
+    order_taker = models.ForeignKey(
+        "core.StaffProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="taken_orders",
+    )
+    po_number = models.CharField(max_length=64, blank=True)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    is_dismissed_from_display = models.BooleanField(default=False, db_index=True)
+    notes = models.TextField(blank=True)
+    total_estimated_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["status", "is_dismissed_from_display", "-created_at"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.order_number:
+            self.order_number = generate_fallback_order_number()
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        outlet_suffix = f" / {self.outlet.name}" if self.outlet_id else ""
+        return f"{self.order_number} ({self.customer.name}{outlet_suffix}) [{self.status}]"
+
+
+class FieldOrderItem(TimeStampedModel):
+    order = models.ForeignKey(
+        FieldOrder,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    variant = models.ForeignKey(
+        "catalog.ProductVariant",
+        on_delete=models.PROTECT,
+        related_name="field_order_items",
+    )
+    scanned_barcode = models.CharField(max_length=64, blank=True)
+    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    trade_price = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    mrp = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    line_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.order.order_number}: {self.variant.sku} x {self.quantity}"
+
+
 class Sale(TimeStampedModel):
     class SaleType(models.TextChoices):
         RETAIL = "RETAIL", "Retail"
@@ -260,6 +365,36 @@ class Sale(TimeStampedModel):
         null=True,
         blank=True,
         related_name="sales",
+    )
+    field_order = models.ForeignKey(
+        FieldOrder,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="chalans",
+    )
+    po_number = models.CharField(max_length=64, blank=True, db_index=True)
+    order_taker = models.ForeignKey(
+        "core.StaffProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales_as_order_taker",
+    )
+    packer = models.ForeignKey(
+        "core.StaffProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales_as_packer",
+        help_text="Mal Namano / Packing Staff.",
+    )
+    delivery_staff = models.ForeignKey(
+        "core.StaffProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales_as_delivery_staff",
     )
     sale_type = models.CharField(
         max_length=20,

@@ -367,12 +367,68 @@ export interface SalePaymentInput {
   reference_no: string;
 }
 
+export interface StaffDirectoryOption {
+  id: string;
+  name: string;
+  username: string;
+  role: StaffRole;
+  employee_code: string | null;
+}
+
+export type FieldOrderStatus = "PENDING" | "FULFILLED" | "CANCELLED";
+
+export interface FieldOrderItemAPI {
+  id: string;
+  variant: string;
+  sku: string;
+  product_name: string;
+  size: string;
+  color: string;
+  pack_size: string;
+  scanned_barcode: string;
+  quantity: number;
+  trade_price: string;
+  mrp: string;
+  line_total: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FieldOrderAPI {
+  id: string;
+  order_number: string;
+  customer: string;
+  customer_name: string;
+  customer_phone: string;
+  customer_barcode_prefix: string;
+  outlet: string | null;
+  outlet_name: string | null;
+  outlet_code: string | null;
+  outlet_address: string | null;
+  order_taker: string | null;
+  order_taker_name: string | null;
+  po_number: string;
+  status: FieldOrderStatus;
+  is_dismissed_from_display: boolean;
+  notes: string;
+  total_estimated_amount: string;
+  chalan_numbers: string[];
+  items: FieldOrderItemAPI[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface SaleCreatePayload {
   client_sale_uuid: string;
   branch?: string | null;
   shift: string | null;
   customer: string | null;
   outlet?: string | null;
+  field_order?: string | null;
+  po_number?: string;
+  order_taker?: string | null;
+  packer?: string | null;
+  delivery_staff?: string | null;
   sale_type: SaleType;
   discount_amount: string;
   status: "COMPLETED" | "HOLD";
@@ -393,6 +449,9 @@ export interface SaleItemResponse {
   sku: string;
   barcode: string | null;
   product_name: string;
+  size?: string;
+  color?: string;
+  pack_size?: string;
   quantity: number;
   unit_price: string;
   discount_amount: string;
@@ -424,6 +483,15 @@ export interface SaleResponse {
   outlet_code: string | null;
   cashier: string | null;
   cashier_username: string | null;
+  field_order?: string | null;
+  field_order_number?: string | null;
+  po_number?: string;
+  order_taker?: string | null;
+  order_taker_name?: string | null;
+  packer?: string | null;
+  packer_name?: string | null;
+  delivery_staff?: string | null;
+  delivery_staff_name?: string | null;
   sale_type: SaleType;
   subtotal: string;
   discount_amount: string;
@@ -459,6 +527,11 @@ export interface SaleBatchSyncResponse {
 export interface ReceiptData {
   invoice_number: string;
   chalan_number?: string | null;
+  field_order_number?: string | null;
+  po_number?: string;
+  order_taker_name?: string | null;
+  packer_name?: string | null;
+  delivery_staff_name?: string | null;
   is_offline: boolean;
   client_sale_uuid: string;
   sold_at: string;
