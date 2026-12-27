@@ -119,9 +119,115 @@ export interface BranchStockAPI {
   sku: string;
   barcode: string | null;
   product_name: string;
+  size: string;
+  color: string;
+  pack_size: string;
   quantity: number;
   low_stock_threshold: number;
   is_low_stock: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CategoryAPI {
+  id: string;
+  name: string;
+  slug: string;
+  parent: string | null;
+  parent_name: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UnitOfMeasureAPI {
+  id: string;
+  name: string;
+  short_code: string;
+  base_multiplier: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProductAPI {
+  id: string;
+  name: string;
+  category: string;
+  category_name: string;
+  brand: string;
+  uom: string;
+  uom_short_code: string;
+  description: string;
+  vat_rate: string;
+  is_active: boolean;
+  variants: ProductVariantAPI[];
+  created_at: string;
+  updated_at: string;
+}
+
+export type StockMovementType =
+  | "PURCHASE_IN"
+  | "SALE_OUT"
+  | "TRANSFER_IN"
+  | "TRANSFER_OUT"
+  | "ADJUSTMENT"
+  | "RETURN_IN";
+
+export interface StockMovementAPI {
+  id: string;
+  branch: string;
+  branch_code: string;
+  branch_name: string;
+  variant: string;
+  sku: string;
+  barcode: string | null;
+  product_name: string;
+  movement_type: StockMovementType;
+  quantity_change: number;
+  balance_after: number;
+  reference_id: string;
+  notes: string;
+  created_by: number | null;
+  created_by_username: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type StockTransferStatus =
+  | "PENDING"
+  | "IN_TRANSIT"
+  | "RECEIVED"
+  | "CANCELLED";
+
+export interface StockTransferItemAPI {
+  id: string;
+  variant: string;
+  sku: string;
+  barcode: string | null;
+  product_name: string;
+  quantity: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StockTransferAPI {
+  id: string;
+  transfer_number: string;
+  from_branch: string;
+  from_branch_code: string;
+  from_branch_name: string;
+  to_branch: string;
+  to_branch_code: string;
+  to_branch_name: string;
+  status: StockTransferStatus;
+  notes: string;
+  created_by: number | null;
+  created_by_username: string | null;
+  received_by: number | null;
+  received_by_username: string | null;
+  items: StockTransferItemAPI[];
+  created_at: string;
+  updated_at: string;
 }
 
 export interface CustomerAPI {

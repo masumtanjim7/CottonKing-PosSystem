@@ -58,11 +58,17 @@ body {
   }
 
   #thermal-receipt-print-area,
-  #thermal-receipt-print-area * {
+  #thermal-receipt-print-area *,
+  #barcode-label-print-area,
+  #barcode-label-print-area * {
     visibility: visible !important;
     color: #000000 !important;
-    background: #ffffff !important;
     box-shadow: none !important;
+  }
+
+  #thermal-receipt-print-area,
+  #barcode-label-print-area {
+    background: #ffffff !important;
   }
 
   #thermal-receipt-print-area {
@@ -78,5 +84,17 @@ body {
     font-family: "Courier New", Courier, monospace !important;
     font-size: 11px !important;
     line-height: 1.35 !important;
+  }
+
+  #barcode-label-print-area {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 58mm !important;
+    max-width: 58mm !important;
+    padding: 3mm !important;
+    margin: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
   }
 }

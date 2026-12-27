@@ -124,4 +124,54 @@ api.interceptors.response.use(
   }
 );
 
+export function extractApiError(
+  err: unknown,
+  fallback = "An unexpected error occurred."
+): string {
+  const axiosErr = err as AxiosError<Record<string, unknown> | string>;
+  const data = axiosErr?.response?.data;
+  if (!data) {
+    return axiosErr?.message || fallback;
+  }
+  if (typeof data === "string") {
+    return data;
+  }
+  if (typeof data.detail === "string") {
+    return data.detail;
+  }
+  const messages: string[] = [];
+  for (const [field, value] of Object.entries(data)) {
+    if (Array.isArray(value)) {
+      messages.push(
+        field === "non_field_errors"
+          ? value.join(" ")
+          : `${field}: ${value.join(" ")}`
+      );
+    } else if (typeof value === "string") {
+      messages.push(field === "non_field_errors" ? value : `${field}: ${value}`);
+    }
+  }
+  return messages.length > 0 ? messages.join(" • ") : fallback;
+}
+
+export async function fetchAllPages<T>(
+  endpoint: string,
+  params: Record<string, string | boolean | number> = {}
+): Promise<T[]> {
+  const results: T[] = [];
+  let page = 1;
+  while (true) {
+    const { data } = await api.get<{ next: string | null; results: T[] }>(
+      endpoint,
+      { params: { ...params, page } }
+    );
+    if (Array.isArray(data.results)) {
+      results.push(...data.results);
+    }
+    if (!data.next || page >= 50) break;
+    page += 1;
+  }
+  return results;
+}
+
 export default api;
