@@ -5,7 +5,8 @@ from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from .models import Attendance, Branch, BusinessSetting, StaffProfile
+from .models import ActivityLog, Attendance, Branch, BusinessSetting, Notification, StaffProfile
+from .services import create_notification, log_activity
 
 User = get_user_model()
 
@@ -274,6 +275,88 @@ class CoreAPITest(TestCase):
             "/api/v1/core/attendance/check-in/",
             "/api/v1/core/attendance/check-out/",
             "/api/v1/core/settings/",
+            "/api/v1/core/notifications/",
+            "/api/v1/core/notifications/{id}/mark-read/",
+            "/api/v1/core/notifications/mark-all-read/",
+            "/api/v1/core/activity-logs/",
         ]
         for expected in expected_paths:
             self.assertIn(expected, paths)
+
+    def test_notifications_and_activity_logs_api(self):
+        self._authenticate("admin")
+
+        # Create deduplicated unread low-stock notification + new order notification
+        n1 = create_notification(
+            notification_type=Notification.NotificationType.LOW_STOCK,
+            title="Low Stock: CK-TEST-1",
+            message="Only 3 pcs remaining",
+            reference_type="VARIANT",
+            reference_id="var-1",
+            link_url="/inventory",
+            deduplicate_unread=True,
+        )
+        n1_dup = create_notification(
+            notification_type=Notification.NotificationType.LOW_STOCK,
+            title="Low Stock: CK-TEST-1",
+            message="Only 2 pcs remaining",
+            reference_type="VARIANT",
+            reference_id="var-1",
+            link_url="/inventory",
+            deduplicate_unread=True,
+        )
+        self.assertEqual(n1.id, n1_dup.id)
+        self.assertEqual(Notification.objects.count(), 1)
+
+        n2 = create_notification(
+            notification_type=Notification.NotificationType.NEW_ORDER,
+            title="New Field Order: ORD-001",
+            message="Shwapno Mirpur 10",
+            reference_type="FIELD_ORDER",
+            reference_id="ord-1",
+            link_url="/orders",
+        )
+
+        list_resp = self.client.get("/api/v1/core/notifications/?unread_only=true")
+        self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_resp.data["unread_count"], 2)
+        self.assertEqual(list_resp.data["count"], 2)
+
+        # Mark single notification read
+        mr = self.client.post(f"/api/v1/core/notifications/{n1.id}/mark-read/")
+        self.assertEqual(mr.status_code, status.HTTP_200_OK)
+        self.assertTrue(mr.data["is_read"])
+
+        after_one = self.client.get("/api/v1/core/notifications/?unread_only=true")
+        self.assertEqual(after_one.data["unread_count"], 1)
+        self.assertEqual(after_one.data["results"][0]["id"], str(n2.id))
+
+        # Mark all read
+        mar = self.client.post("/api/v1/core/notifications/mark-all-read/")
+        self.assertEqual(mar.status_code, status.HTTP_200_OK)
+        self.assertEqual(mar.data["marked_count"], 1)
+        self.assertEqual(
+            self.client.get("/api/v1/core/notifications/?unread_only=true").data["unread_count"],
+            0,
+        )
+
+        # Activity logs
+        log_activity(
+            actor=self.admin_user,
+            category=ActivityLog.Category.SALE_CHALAN,
+            action="Chalan Dispatched",
+            description="Chalan CH-20261231-0001 dispatched to Shwapno",
+            reference_number="CH-20261231-0001",
+        )
+        log_activity(
+            actor=self.admin_user,
+            category=ActivityLog.Category.RETURN,
+            action="Return Confirmed & Restocked",
+            description="Restocked 2 good pcs",
+            reference_number="RET-20261231-0001",
+        )
+
+        act_resp = self.client.get("/api/v1/core/activity-logs/?category=SALE_CHALAN&q=Shwapno")
+        self.assertEqual(act_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(act_resp.data["count"], 1)
+        self.assertEqual(act_resp.data["results"][0]["reference_number"], "CH-20261231-0001")

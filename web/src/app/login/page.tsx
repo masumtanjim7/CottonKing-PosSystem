@@ -1,12 +1,12 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { AxiosError } from "axios";
 import {
   AlertCircle,
   ArrowRight,
-  Crown,
   Eye,
   EyeOff,
   Loader2,
@@ -61,7 +61,7 @@ export default function LoginPage() {
         setErrorMessage("Invalid username or password. Please try again.");
       } else {
         setErrorMessage(
-          "Unable to reach the CottonKing POS server. Check that the backend API is running."
+          "Unable to reach the CottonKing server. Check that the backend API is running."
         );
       }
     }
@@ -84,14 +84,21 @@ export default function LoginPage() {
       <div className="relative z-10 w-full max-w-md">
         {/* Brand Header */}
         <div className="mb-8 text-center">
-          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400/20 via-emerald-500/10 to-sky-500/20 border border-emerald-400/30 shadow-xl shadow-emerald-950/40 backdrop-blur-xl">
-            <Crown className="h-8 w-8 text-emerald-400" />
+          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400/20 via-emerald-500/10 to-sky-500/20 border border-emerald-400/30 shadow-xl shadow-emerald-950/40 backdrop-blur-xl overflow-hidden p-2">
+            <Image
+              src="/assets/cottonking_logo.png"
+              alt="CottonKing"
+              width={56}
+              height={56}
+              priority
+              className="h-full w-full object-contain"
+            />
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            CottonKing <span className="text-emerald-400">POS</span>
+            CottonKing
           </h1>
           <p className="mt-2 text-sm text-slate-400">
-            Enterprise Multi-Branch Retail, Inventory &amp; Accounting
+            Wholesale Distribution, Inventory &amp; Accounting
           </p>
         </div>
 
@@ -201,7 +208,7 @@ export default function LoginPage() {
         </div>
 
         <p className="mt-6 text-center text-xs text-slate-500">
-          CottonKing Retail Operations &bull; Currency: BDT (&#2547;) &bull; Asia/Dhaka
+          CottonKing Operations &bull; Currency: BDT (&#2547;) &bull; Asia/Dhaka
         </p>
       </div>
     </div>

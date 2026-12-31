@@ -1,26 +1,39 @@
 "use client";
 
-import { ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   ArrowLeftRight,
+  Bell,
   BookOpen,
+  CheckCheck,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
-  Crown,
   FileCheck2,
+  History,
   LayoutDashboard,
   Loader2,
   LogOut,
   Menu,
   Package,
   ReceiptText,
+  RotateCcw,
   Settings,
   ShieldAlert,
   ShoppingBag,
   ShoppingCart,
+  Truck,
   UserCog,
   Users,
   Warehouse,
@@ -36,7 +49,15 @@ import {
   resolveEffectiveRole,
 } from "@/lib/permissions";
 import { isSuperAdmin, useAuthStore } from "@/store/authStore";
-import type { FieldOrderAPI, PaginatedResponse, StaffRole } from "@/types/pos";
+import type {
+  FieldOrderAPI,
+  NotificationAPI,
+  NotificationListResponse,
+  NotificationType,
+  PaginatedResponse,
+  SaleReturnAPI,
+  StaffRole,
+} from "@/types/pos";
 
 interface NavItem {
   label: string;
@@ -51,11 +72,14 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "Products", href: "/products", icon: Package },
   { label: "Inventory", href: "/inventory", icon: ArrowLeftRight },
   { label: "Sales & Returns", href: "/sales", icon: ReceiptText },
+  { label: "Return Products", href: "/returns", icon: RotateCcw },
   { label: "GRN & Top Sheets", href: "/grn-topsheet", icon: FileCheck2 },
   { label: "Purchases", href: "/purchases", icon: ShoppingBag },
   { label: "Customers & Vendors", href: "/parties", icon: Users },
   { label: "Accounting", href: "/accounting", icon: BookOpen },
   { label: "Staff & Attendance", href: "/staff", icon: UserCog },
+  { label: "Notifications", href: "/notifications", icon: Bell },
+  { label: "Activity Log", href: "/activity-log", icon: History },
   { label: "Settings", href: "/settings", icon: Settings },
 ];
 
@@ -65,6 +89,37 @@ const ROLE_BADGE_STYLES: Record<StaffRole, string> = {
   MANAGER: "bg-sky-500/15 text-sky-300 border-sky-500/30",
   ACCOUNTANT: "bg-amber-500/15 text-amber-300 border-amber-500/30",
   CASHIER: "bg-slate-700/60 text-slate-200 border-slate-600/60",
+};
+
+const NOTIFICATION_TYPE_STYLE: Record<
+  NotificationType,
+  { icon: typeof Bell; color: string; bg: string }
+> = {
+  LOW_STOCK: {
+    icon: AlertTriangle,
+    color: "text-amber-300",
+    bg: "bg-amber-500/15 border-amber-500/30",
+  },
+  OUT_OF_STOCK: {
+    icon: AlertTriangle,
+    color: "text-rose-300",
+    bg: "bg-rose-500/15 border-rose-500/30",
+  },
+  NEW_ORDER: {
+    icon: ClipboardList,
+    color: "text-emerald-300",
+    bg: "bg-emerald-500/15 border-emerald-500/30",
+  },
+  RETURN_PENDING: {
+    icon: RotateCcw,
+    color: "text-orange-300",
+    bg: "bg-orange-500/15 border-orange-500/30",
+  },
+  DELIVERY_UPDATE: {
+    icon: Truck,
+    color: "text-sky-300",
+    bg: "bg-sky-500/15 border-sky-500/30",
+  },
 };
 
 function subscribeOnlineStatus(callback: () => void) {
@@ -82,6 +137,17 @@ function getOnlineSnapshot() {
 
 function getServerOnlineSnapshot() {
   return true;
+}
+
+function formatShortTimestamp(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  return dt.toLocaleString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 interface AppShellProps {
@@ -107,11 +173,27 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
+  const [pendingReturnsCount, setPendingReturnsCount] = useState(0);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [recentNotifications, setRecentNotifications] = useState<
+    NotificationAPI[]
+  >([]);
+  const [notifDropdownOpen, setNotifDropdownOpen] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
+  const notifContainerRef = useRef<HTMLDivElement | null>(null);
+
   const isOnline = useSyncExternalStore(
     subscribeOnlineStatus,
     getOnlineSnapshot,
     getServerOnlineSnapshot
   );
+
+  const canViewNotifications = canAccessRoute(
+    "/notifications",
+    user,
+    staffProfile
+  );
+  const canViewReturns = canAccessRoute("/returns", user, staffProfile);
 
   useEffect(() => {
     if (!hasHydrated) return;
@@ -123,7 +205,29 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
     void fetchBranches();
   }, [hasHydrated, isAuthenticated, accessToken, fetchMe, fetchBranches, router]);
 
-  // Poll live active pending field orders every 30s for the sidebar pulsing amber badge
+  // Close notification dropdown on outside click or Escape
+  useEffect(() => {
+    if (!notifDropdownOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        notifContainerRef.current &&
+        !notifContainerRef.current.contains(e.target as Node)
+      ) {
+        setNotifDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setNotifDropdownOpen(false);
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [notifDropdownOpen]);
+
+  // Poll live active pending field orders every 30s
   useEffect(() => {
     if (!hasHydrated || !isAuthenticated || !accessToken || !isOnline) return;
     let active = true;
@@ -162,6 +266,140 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
     };
   }, [hasHydrated, isAuthenticated, accessToken, isOnline]);
 
+  // Poll live pending-inspection returns every 30s
+  useEffect(() => {
+    if (
+      !hasHydrated ||
+      !isAuthenticated ||
+      !accessToken ||
+      !isOnline ||
+      !canViewReturns
+    ) {
+      return;
+    }
+    let active = true;
+
+    const loadPendingReturns = async () => {
+      try {
+        const { data } = await api.get<PaginatedResponse<SaleReturnAPI>>(
+          "/transactions/returns/",
+          { params: { inspection_status: "PENDING_INSPECTION" } }
+        );
+        if (active) {
+          setPendingReturnsCount(
+            typeof data.count === "number" ? data.count : 0
+          );
+        }
+      } catch {
+        // ignore transient errors
+      }
+    };
+
+    void loadPendingReturns();
+    const intervalId = window.setInterval(() => {
+      void loadPendingReturns();
+    }, 30000);
+
+    const onReturnsChanged = () => {
+      void loadPendingReturns();
+    };
+    window.addEventListener("cottonking:returns-changed", onReturnsChanged);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener("cottonking:returns-changed", onReturnsChanged);
+    };
+  }, [hasHydrated, isAuthenticated, accessToken, isOnline, canViewReturns]);
+
+  // Poll live notifications every 30s
+  const refreshNotifications = useCallback(async () => {
+    if (!canViewNotifications) return;
+    try {
+      const { data } = await api.get<NotificationListResponse>(
+        "/core/notifications/",
+        { params: { page_size: 6 } }
+      );
+      setUnreadNotificationsCount(
+        typeof data.unread_count === "number" ? data.unread_count : 0
+      );
+      setRecentNotifications(Array.isArray(data.results) ? data.results.slice(0, 6) : []);
+    } catch {
+      // ignore transient errors
+    }
+  }, [canViewNotifications]);
+
+  useEffect(() => {
+    if (
+      !hasHydrated ||
+      !isAuthenticated ||
+      !accessToken ||
+      !isOnline ||
+      !canViewNotifications
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void refreshNotifications();
+    }, 0);
+    const intervalId = window.setInterval(() => {
+      void refreshNotifications();
+    }, 30000);
+
+    const onNotifChanged = () => {
+      void refreshNotifications();
+    };
+    window.addEventListener("cottonking:notifications-changed", onNotifChanged);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(intervalId);
+      window.removeEventListener(
+        "cottonking:notifications-changed",
+        onNotifChanged
+      );
+    };
+  }, [
+    hasHydrated,
+    isAuthenticated,
+    accessToken,
+    isOnline,
+    canViewNotifications,
+    refreshNotifications,
+  ]);
+
+  async function handleNotificationClick(item: NotificationAPI) {
+    setNotifDropdownOpen(false);
+    if (!item.is_read) {
+      try {
+        await api.post(`/core/notifications/${item.id}/mark-read/`);
+        window.dispatchEvent(new Event("cottonking:notifications-changed"));
+      } catch {
+        // continue navigation
+      }
+    }
+    if (item.link_url) {
+      router.push(item.link_url);
+    }
+  }
+
+  async function handleMarkAllRead() {
+    setMarkingAllRead(true);
+    try {
+      await api.post("/core/notifications/mark-all-read/");
+      setUnreadNotificationsCount(0);
+      setRecentNotifications((prev) =>
+        prev.map((n) => ({ ...n, is_read: true }))
+      );
+      window.dispatchEvent(new Event("cottonking:notifications-changed"));
+    } catch {
+      // ignore
+    } finally {
+      setMarkingAllRead(false);
+    }
+  }
+
   function handleLogout() {
     logout();
     router.replace("/login");
@@ -185,7 +423,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
   const activeNav = NAV_ITEMS.find(
     (item) => pathname === item.href || pathname.startsWith(`${item.href}/`)
   );
-  const pageTitle = title || activeNav?.label || "CottonKing POS";
+  const pageTitle = title || activeNav?.label || "CottonKing";
 
   if (!hasHydrated || !isAuthenticated || !accessToken) {
     return (
@@ -215,21 +453,23 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
         {/* Brand Logo Header */}
         <div className="flex h-16 items-center justify-between border-b border-slate-800/80 px-4">
           <Link
-            href="/dashboard"
+            href={defaultWorkspaceHref}
             className="flex items-center gap-2.5 overflow-hidden"
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/30">
-              <Crown className="h-5 w-5 text-emerald-400" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/25 overflow-hidden p-1">
+              <Image
+                src="/assets/cottonking_logo.png"
+                alt="CottonKing"
+                width={32}
+                height={32}
+                priority
+                className="h-full w-full object-contain"
+              />
             </div>
             {!collapsed && (
-              <div className="min-w-0">
-                <p className="truncate text-sm font-bold tracking-tight text-white">
-                  CottonKing <span className="text-emerald-400">POS</span>
-                </p>
-                <p className="truncate text-[10px] font-medium uppercase tracking-widest text-slate-400">
-                  Retail Suite
-                </p>
-              </div>
+              <span className="truncate text-base font-bold tracking-tight text-white">
+                CottonKing
+              </span>
             )}
           </Link>
 
@@ -261,10 +501,15 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const navLabel =
-              item.href === "/staff" && !superAdmin ? "Staff Directory" : item.label;
+              item.href === "/staff" && !superAdmin
+                ? "Staff Directory"
+                : item.label;
             const isActive =
               pathname === item.href || pathname.startsWith(`${item.href}/`);
             const isOrdersItem = item.href === "/orders";
+            const isReturnsItem = item.href === "/returns";
+            const isNotifItem = item.href === "/notifications";
+
             return (
               <Link
                 key={item.href}
@@ -287,6 +532,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
                 {!collapsed && (
                   <span className="truncate flex-1">{navLabel}</span>
                 )}
+
                 {isOrdersItem && pendingOrdersCount > 0 && !collapsed && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 animate-pulse">
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
@@ -295,6 +541,26 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
                 )}
                 {isOrdersItem && pendingOrdersCount > 0 && collapsed && (
                   <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-amber-400 animate-pulse ring-2 ring-[#0f172a]" />
+                )}
+
+                {isReturnsItem && pendingReturnsCount > 0 && !collapsed && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-orange-500/50 bg-orange-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-orange-300">
+                    {pendingReturnsCount}
+                  </span>
+                )}
+                {isReturnsItem && pendingReturnsCount > 0 && collapsed && (
+                  <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-orange-400 ring-2 ring-[#0f172a]" />
+                )}
+
+                {isNotifItem && unreadNotificationsCount > 0 && !collapsed && (
+                  <span className="inline-flex items-center rounded-full border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-rose-300">
+                    {unreadNotificationsCount > 99
+                      ? "99+"
+                      : unreadNotificationsCount}
+                  </span>
+                )}
+                {isNotifItem && unreadNotificationsCount > 0 && collapsed && (
+                  <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-rose-400 ring-2 ring-[#0f172a]" />
                 )}
               </Link>
             );
@@ -344,10 +610,120 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
             {/* Static Single-Warehouse Badge */}
             <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5">
               <Warehouse className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-              <span className="text-xs font-semibold text-emerald-200 truncate max-w-[160px] sm:max-w-[240px]">
+              <span className="text-xs font-semibold text-emerald-200 truncate max-w-[140px] sm:max-w-[220px]">
                 {warehouseLabel}
               </span>
             </div>
+
+            {/* Live Notification Bell Dropdown */}
+            {canViewNotifications && (
+              <div className="relative" ref={notifContainerRef}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !notifDropdownOpen;
+                    setNotifDropdownOpen(next);
+                    if (next) void refreshNotifications();
+                  }}
+                  aria-label="Notifications"
+                  className="relative inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900/90 p-2 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition cursor-pointer"
+                >
+                  <Bell className="h-4 w-4" />
+                  {unreadNotificationsCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[10px] font-bold text-white shadow-md ring-2 ring-[#0b1120]">
+                      {unreadNotificationsCount > 99
+                        ? "99+"
+                        : unreadNotificationsCount}
+                    </span>
+                  )}
+                </button>
+
+                {notifDropdownOpen && (
+                  <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-slate-800 bg-[#0f172a] shadow-2xl shadow-black/70 overflow-hidden z-50">
+                    <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wider text-white">
+                          Notifications
+                        </span>
+                        {unreadNotificationsCount > 0 && (
+                          <span className="rounded-full bg-rose-500/20 border border-rose-500/35 px-2 py-0.5 font-mono text-[10px] font-bold text-rose-300">
+                            {unreadNotificationsCount} unread
+                          </span>
+                        )}
+                      </div>
+                      {unreadNotificationsCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleMarkAllRead}
+                          disabled={markingAllRead}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 disabled:opacity-50 cursor-pointer"
+                        >
+                          <CheckCheck className="h-3.5 w-3.5" />
+                          <span>Mark All Read</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="max-h-80 overflow-y-auto divide-y divide-slate-800/70">
+                      {recentNotifications.length === 0 ? (
+                        <div className="px-4 py-8 text-center text-xs text-slate-500">
+                          No notifications yet.
+                        </div>
+                      ) : (
+                        recentNotifications.map((item) => {
+                          const meta =
+                            NOTIFICATION_TYPE_STYLE[item.notification_type] ??
+                            NOTIFICATION_TYPE_STYLE.LOW_STOCK;
+                          const NIcon = meta.icon;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => void handleNotificationClick(item)}
+                              className={`w-full text-left flex items-start gap-3 px-4 py-3 transition hover:bg-slate-800/60 cursor-pointer ${
+                                item.is_read ? "opacity-65" : "bg-slate-900/40"
+                              }`}
+                            >
+                              <div
+                                className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${meta.bg}`}
+                              >
+                                <NIcon className={`h-4 w-4 ${meta.color}`} />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-start justify-between gap-2">
+                                  <p className="text-xs font-semibold text-white truncate">
+                                    {item.title}
+                                  </p>
+                                  {!item.is_read && (
+                                    <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                                  )}
+                                </div>
+                                <p className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">
+                                  {item.message}
+                                </p>
+                                <p className="mt-1 text-[10px] text-slate-500">
+                                  {formatShortTimestamp(item.created_at)}
+                                </p>
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <div className="border-t border-slate-800 bg-slate-950/60 px-4 py-2.5 text-center">
+                      <Link
+                        href="/notifications"
+                        onClick={() => setNotifDropdownOpen(false)}
+                        className="text-xs font-semibold text-emerald-400 hover:text-emerald-300"
+                      >
+                        View All Notifications &rarr;
+                      </Link>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Online / Offline Badge */}
             <div

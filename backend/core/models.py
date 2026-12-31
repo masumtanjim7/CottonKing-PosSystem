@@ -204,3 +204,81 @@ class BusinessSetting(TimeStampedModel):
 
     def __str__(self) -> str:
         return self.company_name
+
+
+class Notification(TimeStampedModel):
+    class NotificationType(models.TextChoices):
+        LOW_STOCK = "LOW_STOCK", "Low Stock"
+        OUT_OF_STOCK = "OUT_OF_STOCK", "Out of Stock"
+        NEW_ORDER = "NEW_ORDER", "New Field Order"
+        RETURN_PENDING = "RETURN_PENDING", "Return Pending Inspection"
+        DELIVERY_UPDATE = "DELIVERY_UPDATE", "Delivery Update"
+
+    notification_type = models.CharField(
+        max_length=30,
+        choices=NotificationType.choices,
+        db_index=True,
+    )
+    title = models.CharField(max_length=200)
+    message = models.TextField()
+    reference_type = models.CharField(max_length=50, blank=True, db_index=True)
+    reference_id = models.CharField(max_length=100, blank=True, db_index=True)
+    link_url = models.CharField(max_length=255, blank=True)
+    is_read = models.BooleanField(default=False, db_index=True)
+    created_for_roles = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Optional list of StaffProfile roles; empty means visible to all staff.",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["is_read", "-created_at"]),
+            models.Index(fields=["notification_type", "is_read"]),
+            models.Index(fields=["reference_type", "reference_id"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"[{self.notification_type}] {self.title}"
+
+
+class ActivityLog(TimeStampedModel):
+    class Category(models.TextChoices):
+        ORDER = "ORDER", "Order"
+        SALE_CHALAN = "SALE_CHALAN", "Sale / Chalan"
+        DELIVERY = "DELIVERY", "Delivery"
+        STOCK_ISSUE = "STOCK_ISSUE", "Stock / Inventory"
+        RETURN = "RETURN", "Return"
+        GRN = "GRN", "GRN / Top Sheet"
+        PAYMENT = "PAYMENT", "Payment"
+        EXPENSE = "EXPENSE", "Expense"
+        SYSTEM = "SYSTEM", "System"
+
+    actor = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="activity_logs",
+    )
+    category = models.CharField(
+        max_length=24,
+        choices=Category.choices,
+        db_index=True,
+    )
+    action = models.CharField(max_length=150)
+    description = models.TextField(blank=True)
+    reference_number = models.CharField(max_length=100, blank=True, db_index=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["category", "-created_at"]),
+            models.Index(fields=["reference_number"]),
+        ]
+
+    def __str__(self) -> str:
+        ref = f" ({self.reference_number})" if self.reference_number else ""
+        return f"[{self.category}] {self.action}{ref}"

@@ -602,6 +602,11 @@ class SaleReturn(TimeStampedModel):
         REFUND = "REFUND", "Refund"
         EXCHANGE = "EXCHANGE", "Exchange"
 
+    class InspectionStatus(models.TextChoices):
+        PENDING_INSPECTION = "PENDING_INSPECTION", "Pending Inspection"
+        CONFIRMED_RESTOCKED = "CONFIRMED_RESTOCKED", "Confirmed & Restocked"
+        REJECTED_DAMAGED = "REJECTED_DAMAGED", "Rejected / Damaged"
+
     return_number = models.CharField(
         max_length=50,
         unique=True,
@@ -635,6 +640,21 @@ class SaleReturn(TimeStampedModel):
         default=Decimal("0.00"),
     )
     reason = models.TextField(blank=True)
+    inspection_status = models.CharField(
+        max_length=24,
+        choices=InspectionStatus.choices,
+        default=InspectionStatus.PENDING_INSPECTION,
+        db_index=True,
+    )
+    inspected_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="inspected_returns",
+    )
+    inspected_at = models.DateTimeField(null=True, blank=True)
+    inspection_notes = models.TextField(blank=True)
 
     class Meta:
         ordering = ["-created_at"]
@@ -660,6 +680,8 @@ class SaleReturnItem(TimeStampedModel):
         related_name="return_items",
     )
     quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    approved_restock_qty = models.PositiveIntegerField(default=0)
+    damaged_qty = models.PositiveIntegerField(default=0)
     refund_amount = models.DecimalField(
         max_digits=12,
         decimal_places=2,

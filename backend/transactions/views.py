@@ -8,13 +8,14 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from core.models import get_default_warehouse
+from core.models import ActivityLog, Notification, get_default_warehouse
 from core.permissions import (
     IsManagerOrAdmin,
     IsManagerOrAdminOrReadOnly,
     get_or_create_staff_profile,
     is_manager_or_admin,
 )
+from core.services import create_notification, log_activity
 
 from .models import (
     CashRegisterShift,
@@ -39,7 +40,9 @@ from .serializers import (
     SaleCreateSerializer,
     SaleDeliveryUpdateSerializer,
     SaleRecordGrnSerializer,
+    SaleReturnConfirmRestockSerializer,
     SaleReturnCreateSerializer,
+    SaleReturnRejectSerializer,
     SaleReturnSerializer,
     SaleSerializer,
     SaleVoidSerializer,
@@ -53,6 +56,7 @@ from .services import (
     cancel_top_sheet_item,
     close_shift,
     complete_sale,
+    confirm_return_restock,
     create_field_order,
     create_top_sheet,
     open_shift,
@@ -60,6 +64,7 @@ from .services import (
     receive_purchase,
     record_customer_payment,
     record_grn,
+    reject_return_damaged,
     void_sale,
 )
 
@@ -245,6 +250,13 @@ class FieldOrderViewSet(
         order = self.get_object()
         order.is_dismissed_from_display = True
         order.save(update_fields=["is_dismissed_from_display", "updated_at"])
+        log_activity(
+            actor=request.user,
+            category=ActivityLog.Category.ORDER,
+            action="Field Order Dismissed",
+            description=f"Dismissed {order.order_number} from live queue display.",
+            reference_number=order.order_number,
+        )
         return Response(FieldOrderSerializer(order).data, status=status.HTTP_200_OK)
 
     @extend_schema(request=None, responses={200: FieldOrderSerializer})
@@ -253,6 +265,13 @@ class FieldOrderViewSet(
         order = self.get_object()
         order.is_dismissed_from_display = False
         order.save(update_fields=["is_dismissed_from_display", "updated_at"])
+        log_activity(
+            actor=request.user,
+            category=ActivityLog.Category.ORDER,
+            action="Field Order Restored",
+            description=f"Restored {order.order_number} back to active pending queue.",
+            reference_number=order.order_number,
+        )
         return Response(FieldOrderSerializer(order).data, status=status.HTTP_200_OK)
 
     @extend_schema(request=None, responses={200: FieldOrderSerializer})
@@ -267,6 +286,13 @@ class FieldOrderViewSet(
         order.status = FieldOrder.Status.CANCELLED
         order.is_dismissed_from_display = True
         order.save(update_fields=["status", "is_dismissed_from_display", "updated_at"])
+        log_activity(
+            actor=request.user,
+            category=ActivityLog.Category.ORDER,
+            action="Field Order Cancelled",
+            description=f"Cancelled field order {order.order_number}.",
+            reference_number=order.order_number,
+        )
         return Response(FieldOrderSerializer(order).data, status=status.HTTP_200_OK)
 
     @extend_schema(
@@ -465,6 +491,31 @@ class SaleViewSet(
         if updated_fields:
             updated_fields.append("updated_at")
             sale.save(update_fields=updated_fields)
+            chalan_ref = sale.chalan_number or sale.invoice_number
+            log_activity(
+                actor=request.user,
+                category=ActivityLog.Category.DELIVERY,
+                action=f"Delivery Updated ({sale.delivery_status})",
+                description=(
+                    f"Updated delivery for {chalan_ref} to {sale.delivery_status}"
+                    + (f" via {sale.delivered_by}" if sale.delivered_by else "")
+                    + (f" ({sale.vehicle_no})" if sale.vehicle_no else "")
+                ),
+                reference_number=chalan_ref,
+                metadata={"sale_id": str(sale.id), "delivery_status": sale.delivery_status},
+            )
+            create_notification(
+                notification_type=Notification.NotificationType.DELIVERY_UPDATE,
+                title=f"Delivery {sale.delivery_status}: {chalan_ref}",
+                message=(
+                    f"Chalan {chalan_ref} marked {sale.delivery_status}"
+                    + (f" by {sale.delivered_by}" if sale.delivered_by else "")
+                    + "."
+                ),
+                reference_type="SALE",
+                reference_id=str(sale.id),
+                link_url="/sales",
+            )
 
         return Response(SaleSerializer(sale).data, status=status.HTTP_200_OK)
 
@@ -601,15 +652,35 @@ class SaleReturnViewSet(
     viewsets.GenericViewSet,
 ):
     queryset = (
-        SaleReturn.objects.select_related("original_sale", "branch", "processed_by__user")
+        SaleReturn.objects.select_related(
+            "original_sale",
+            "original_sale__customer",
+            "original_sale__outlet",
+            "branch",
+            "processed_by__user",
+            "inspected_by",
+        )
         .prefetch_related("items__variant__product")
         .all()
     )
     serializer_class = SaleReturnSerializer
     permission_classes = [IsAuthenticated]
-    filterset_fields = ["original_sale", "branch", "return_type", "processed_by"]
-    search_fields = ["return_number", "original_sale__invoice_number", "reason"]
-    ordering_fields = ["created_at", "total_refund_amount"]
+    filterset_fields = [
+        "original_sale",
+        "branch",
+        "return_type",
+        "processed_by",
+        "inspection_status",
+    ]
+    search_fields = [
+        "return_number",
+        "original_sale__invoice_number",
+        "original_sale__chalan_number",
+        "original_sale__customer__name",
+        "reason",
+        "inspection_notes",
+    ]
+    ordering_fields = ["created_at", "total_refund_amount", "inspection_status"]
 
     @extend_schema(request=SaleReturnCreateSerializer, responses={201: SaleReturnSerializer})
     def create(self, request, *args, **kwargs):
@@ -632,6 +703,60 @@ class SaleReturnViewSet(
             SaleReturnSerializer(sale_return).data,
             status=status.HTTP_201_CREATED,
         )
+
+    @extend_schema(
+        request=SaleReturnConfirmRestockSerializer,
+        responses={200: SaleReturnSerializer},
+    )
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="confirm-restock",
+        permission_classes=[IsManagerOrAdmin],
+    )
+    def confirm_restock_action(self, request, pk=None):
+        sale_return = self.get_object()
+        serializer = SaleReturnConfirmRestockSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        try:
+            updated = confirm_return_restock(
+                sale_return=sale_return,
+                items_data=data.get("items"),
+                inspection_notes=data.get("inspection_notes", ""),
+                user=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(SaleReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        request=SaleReturnRejectSerializer,
+        responses={200: SaleReturnSerializer},
+    )
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="reject",
+        permission_classes=[IsManagerOrAdmin],
+    )
+    def reject_action(self, request, pk=None):
+        sale_return = self.get_object()
+        serializer = SaleReturnRejectSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            updated = reject_return_damaged(
+                sale_return=sale_return,
+                inspection_notes=serializer.validated_data.get("inspection_notes", ""),
+                user=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(SaleReturnSerializer(updated).data, status=status.HTTP_200_OK)
 
 
 @extend_schema(tags=["Customer Payments"])

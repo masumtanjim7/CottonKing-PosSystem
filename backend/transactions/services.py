@@ -12,8 +12,9 @@ from accounting.services import (
     post_return_entry,
     post_sale_entry,
 )
-from core.models import get_default_warehouse
+from core.models import ActivityLog, Notification, get_default_warehouse
 from core.permissions import get_or_create_staff_profile
+from core.services import create_notification, log_activity
 from inventory.models import StockMovement
 from inventory.services import adjust_stock
 from parties.models import Customer, Vendor
@@ -171,6 +172,36 @@ def create_field_order(validated_data: dict, user) -> FieldOrder:
 
     FieldOrderItem.objects.bulk_create(
         [FieldOrderItem(order=order, **item) for item in prepared_items]
+    )
+
+    outlet_label = f" ({outlet.name})" if outlet is not None else ""
+    create_notification(
+        notification_type=Notification.NotificationType.NEW_ORDER,
+        title=f"New Field Order: {order.order_number}",
+        message=(
+            f"{customer.name}{outlet_label} — {len(prepared_items)} SKU(s), "
+            f"est. ৳{total_estimated:.2f}"
+            + (f" (PO: {po_number})" if po_number else "")
+        ),
+        reference_type="FIELD_ORDER",
+        reference_id=str(order.id),
+        link_url="/orders",
+    )
+    log_activity(
+        actor=user,
+        category=ActivityLog.Category.ORDER,
+        action="Field Order Created",
+        description=(
+            f"Created field order {order.order_number} for {customer.name}{outlet_label} "
+            f"(Est. ৳{total_estimated:.2f})"
+        ),
+        reference_number=order.order_number,
+        metadata={
+            "order_id": str(order.id),
+            "customer": customer.name,
+            "po_number": po_number,
+            "total_estimated_amount": f"{total_estimated:.2f}",
+        },
     )
 
     return (
@@ -607,6 +638,26 @@ def complete_sale(validated_data: dict, user) -> Sale:
 
         post_sale_entry(sale, user)
 
+        cust_label = customer.name if customer is not None else "Walk-in Customer"
+        outlet_label = f" → {outlet.name}" if outlet is not None else ""
+        ref_no = sale.chalan_number or sale.invoice_number
+        log_activity(
+            actor=user,
+            category=ActivityLog.Category.SALE_CHALAN,
+            action="Chalan Dispatched" if sale_type == Sale.SaleType.WHOLESALE else "Sale Completed",
+            description=(
+                f"{sale_type.title()} sale {sale.invoice_number} (Chalan {ref_no}) "
+                f"for {cust_label}{outlet_label} — Total ৳{total_amount:.2f}, Due ৳{due_amount:.2f}"
+            ),
+            reference_number=ref_no,
+            metadata={
+                "sale_id": str(sale.id),
+                "invoice_number": sale.invoice_number,
+                "chalan_number": sale.chalan_number,
+                "total_amount": f"{total_amount:.2f}",
+            },
+        )
+
     return (
         Sale.objects.select_related(
             "branch",
@@ -724,7 +775,8 @@ def record_grn(
     else:
         locked_sale.save(update_fields=update_fields)
 
-    # Optional physical restock of short-received / returned items without mutating SaleItem
+    # Optional short-receive returned items -> quarantine in SaleReturn (PENDING_INSPECTION)
+    # CRITICAL RULE: Never add returned quantities back to BranchStock until inspected & confirmed!
     if restock_shortage and returned_items:
         sale_items_by_id = {
             si.id: si for si in locked_sale.items.select_related("variant")
@@ -743,28 +795,89 @@ def record_grn(
 
         warehouse_branch = locked_sale.branch or get_default_warehouse()
         if warehouse_branch is None:
-            raise ValueError("No default warehouse configured to restock returned items.")
+            raise ValueError("No default warehouse configured for returned items inspection.")
 
         chalan_ref = locked_sale.chalan_number or locked_sale.invoice_number
-        restock_rows = []
+        quarantine_rows = []
+        total_return_val = Decimal("0.00")
         for si_id, total_ret_qty in qty_by_sale_item.items():
             si = sale_items_by_id[si_id]
             if total_ret_qty > si.quantity:
                 raise ValueError(
                     f"Returned quantity ({total_ret_qty}) for {si.variant.sku} cannot exceed dispatched quantity ({si.quantity})."
                 )
-            restock_rows.append((si.variant, total_ret_qty))
+            unit_refund = _q(si.line_total / Decimal(si.quantity))
+            row_refund = _q(unit_refund * total_ret_qty)
+            total_return_val += row_refund
+            quarantine_rows.append((si.variant, total_ret_qty, row_refund))
 
-        for variant, ret_qty in sorted(restock_rows, key=lambda pair: str(pair[0].id)):
-            adjust_stock(
+        if quarantine_rows:
+            processed_by = get_or_create_staff_profile(user) if user else None
+            grn_ret = SaleReturn.objects.create(
+                original_sale=locked_sale,
                 branch=warehouse_branch,
-                variant=variant,
-                quantity_change=ret_qty,
-                movement_type=StockMovement.MovementType.RETURN_IN,
-                user=user,
-                reference_id=chalan_ref,
-                notes=f"GRN Short-Receive Restock - Chalan {chalan_ref}",
+                processed_by=processed_by,
+                return_type=SaleReturn.ReturnType.REFUND,
+                total_refund_amount=_q(total_return_val),
+                reason=f"GRN Short-Receive Return - Chalan {chalan_ref}"
+                + (f": {grn_notes.strip()}" if grn_notes and grn_notes.strip() else ""),
+                inspection_status=SaleReturn.InspectionStatus.PENDING_INSPECTION,
             )
+            SaleReturnItem.objects.bulk_create(
+                [
+                    SaleReturnItem(
+                        sale_return=grn_ret,
+                        variant=variant,
+                        quantity=ret_qty,
+                        approved_restock_qty=0,
+                        damaged_qty=0,
+                        refund_amount=row_refund,
+                    )
+                    for variant, ret_qty, row_refund in quarantine_rows
+                ]
+            )
+            total_q_units = sum(r[1] for r in quarantine_rows)
+            create_notification(
+                notification_type=Notification.NotificationType.RETURN_PENDING,
+                title=f"GRN Return Pending Check: {grn_ret.return_number}",
+                message=(
+                    f"{total_q_units} returned unit(s) from Chalan {chalan_ref} "
+                    f"are held in quarantine pending warehouse inspection."
+                ),
+                reference_type="SALE_RETURN",
+                reference_id=str(grn_ret.id),
+                link_url="/returns",
+                created_for_roles=["SUPERADMIN", "ADMIN", "MANAGER"],
+            )
+            log_activity(
+                actor=user,
+                category=ActivityLog.Category.RETURN,
+                action="GRN Short-Receive Return Quarantined",
+                description=(
+                    f"Logged {grn_ret.return_number} ({total_q_units} units) from GRN {cleaned_grn} "
+                    f"on Chalan {chalan_ref} — held pending inspection."
+                ),
+                reference_number=grn_ret.return_number,
+                metadata={"sale_id": str(locked_sale.id), "chalan_number": chalan_ref},
+            )
+
+    chalan_label = locked_sale.chalan_number or locked_sale.invoice_number
+    log_activity(
+        actor=user,
+        category=ActivityLog.Category.GRN,
+        action="GRN Recorded",
+        description=(
+            f"Recorded GRN {cleaned_grn} for {chalan_label}: "
+            f"Received ৳{received_amt:.2f} (Original ৳{locked_sale.total_amount:.2f}, "
+            f"Discrepancy ৳{discrepancy:.2f})"
+        ),
+        reference_number=cleaned_grn,
+        metadata={
+            "sale_id": str(locked_sale.id),
+            "chalan_number": chalan_label,
+            "grn_status": locked_sale.grn_status,
+        },
+    )
 
     return (
         Sale.objects.select_related(
@@ -877,6 +990,18 @@ def create_top_sheet(
         s.bill_submitted_date = resolved_submit_date
         s.save(update_fields=["bill_submission_status", "bill_submitted_date", "updated_at"])
 
+    log_activity(
+        actor=user,
+        category=ActivityLog.Category.GRN,
+        action="Top Sheet Created",
+        description=(
+            f"Created Top Sheet {top_sheet.top_sheet_number} for {customer.name} "
+            f"with {len(ordered_sales)} chalan(s), payable ৳{total_grn:.2f}"
+        ),
+        reference_number=top_sheet.top_sheet_number,
+        metadata={"top_sheet_id": str(top_sheet.id), "chalan_count": len(ordered_sales)},
+    )
+
     return (
         TopSheet.objects.select_related("customer", "created_by")
         .prefetch_related("items__sale__outlet")
@@ -937,6 +1062,19 @@ def cancel_top_sheet_item(
         locked_sheet.status = TopSheet.Status.RETURNED
     locked_sheet.save(
         update_fields=["total_chalan_amount", "total_grn_amount", "status", "updated_at"]
+    )
+
+    chalan_ref = locked_sale.chalan_number or locked_sale.invoice_number
+    log_activity(
+        actor=user,
+        category=ActivityLog.Category.GRN,
+        action="Top Sheet Item Returned",
+        description=(
+            f"Marked {chalan_ref} as returned/cancelled on {locked_sheet.top_sheet_number}"
+            + (f" ({reason})" if reason else "")
+        ),
+        reference_number=locked_sheet.top_sheet_number,
+        metadata={"sale_id": str(locked_sale.id), "chalan_number": chalan_ref},
     )
 
     return (
@@ -1015,6 +1153,23 @@ def record_customer_payment(validated_data: dict, user) -> CustomerPayment:
         locked_sale.save(update_fields=["paid_amount", "due_amount", "updated_at"])
 
     post_customer_payment_entry(payment, user)
+
+    log_activity(
+        actor=user,
+        category=ActivityLog.Category.PAYMENT,
+        action="Customer Payment Collected",
+        description=(
+            f"Collected ৳{amount:.2f} via {method} from {locked_customer.name}"
+            + (f" for {locked_sale.invoice_number}" if locked_sale else "")
+        ),
+        reference_number=payment.receipt_number,
+        metadata={
+            "payment_id": str(payment.id),
+            "customer": locked_customer.name,
+            "amount": f"{amount:.2f}",
+            "method": method,
+        },
+    )
 
     return CustomerPayment.objects.select_related(
         "customer", "sale", "received_by"
@@ -1137,6 +1292,7 @@ def process_sale_return(
         return_type=return_type,
         total_refund_amount=total_refund,
         reason=reason or "",
+        inspection_status=SaleReturn.InspectionStatus.PENDING_INSPECTION,
     )
 
     SaleReturnItem.objects.bulk_create(
@@ -1145,23 +1301,44 @@ def process_sale_return(
                 sale_return=sale_return,
                 variant=item["variant"],
                 quantity=item["quantity"],
+                approved_restock_qty=0,
+                damaged_qty=0,
                 refund_amount=item["refund_amount"],
             )
             for item in prepared_items
         ]
     )
 
-    for item in sorted(prepared_items, key=lambda x: str(x["variant"].id)):
-        adjust_stock(
-            branch=locked_sale.branch,
-            variant=item["variant"],
-            quantity_change=item["quantity"],
-            movement_type=StockMovement.MovementType.RETURN_IN,
-            user=user,
-            reference_id=sale_return.return_number,
-            notes=f"Return {sale_return.return_number} for {locked_sale.invoice_number}"
-            + (f": {reason}" if reason else ""),
-        )
+    # CRITICAL RULE: Returned items are held in quarantine (PENDING_INSPECTION) and
+    # NOT added back to BranchStock until warehouse inspection confirms restock!
+    total_qty = sum(item["quantity"] for item in prepared_items)
+    create_notification(
+        notification_type=Notification.NotificationType.RETURN_PENDING,
+        title=f"Return Pending Inspection: {sale_return.return_number}",
+        message=(
+            f"{total_qty} returned unit(s) from {locked_sale.chalan_number or locked_sale.invoice_number} "
+            f"are held in quarantine pending warehouse inspection."
+        ),
+        reference_type="SALE_RETURN",
+        reference_id=str(sale_return.id),
+        link_url="/returns",
+        created_for_roles=["SUPERADMIN", "ADMIN", "MANAGER"],
+    )
+    log_activity(
+        actor=user,
+        category=ActivityLog.Category.RETURN,
+        action="Return Logged (Pending Inspection)",
+        description=(
+            f"Created return {sale_return.return_number} ({total_qty} units, ৳{total_refund:.2f}) "
+            f"for {locked_sale.invoice_number} — held pending inspection."
+        ),
+        reference_number=sale_return.return_number,
+        metadata={
+            "return_id": str(sale_return.id),
+            "original_invoice": locked_sale.invoice_number,
+            "quantity": total_qty,
+        },
+    )
 
     # Mark original sale as RETURNED when all sold units have been returned
     fully_returned = all(
@@ -1175,7 +1352,204 @@ def process_sale_return(
     post_return_entry(sale_return, user)
 
     return (
-        SaleReturn.objects.select_related("original_sale", "branch", "processed_by__user")
+        SaleReturn.objects.select_related(
+            "original_sale",
+            "original_sale__customer",
+            "original_sale__outlet",
+            "branch",
+            "processed_by__user",
+            "inspected_by",
+        )
         .prefetch_related("items__variant__product")
         .get(pk=sale_return.pk)
+    )
+
+
+@transaction.atomic
+def confirm_return_restock(
+    sale_return: SaleReturn,
+    items_data: list[dict] | None,
+    inspection_notes: str,
+    user,
+) -> SaleReturn:
+    """
+    Inspect a PENDING_INSPECTION SaleReturn and add ONLY approved_restock_qty back
+    into CottonKing's warehouse BranchStock via RETURN_IN StockMovement.
+    """
+    locked_return = (
+        SaleReturn.objects.select_for_update(of=("self",))
+        .select_related("original_sale", "branch")
+        .get(pk=sale_return.pk)
+    )
+    if locked_return.inspection_status != SaleReturn.InspectionStatus.PENDING_INSPECTION:
+        raise ValueError(
+            f"Return {locked_return.return_number} has already been inspected "
+            f"(status: {locked_return.inspection_status})."
+        )
+
+    return_items = list(locked_return.items.select_related("variant").order_by("variant_id"))
+    if not return_items:
+        raise ValueError("Cannot inspect a return with no items.")
+
+    items_by_id = {item.id: item for item in return_items}
+    inspection_map: dict = {}
+
+    if items_data:
+        for row in items_data:
+            item_id = row["item_id"]
+            if item_id not in items_by_id:
+                raise ValueError(f"Return item {item_id} does not belong to {locked_return.return_number}.")
+            approved = int(row.get("approved_restock_qty", 0))
+            damaged = int(row.get("damaged_qty", 0))
+            item_obj = items_by_id[item_id]
+            if approved < 0 or damaged < 0:
+                raise ValueError("Approved and damaged quantities must be non-negative.")
+            if approved + damaged > item_obj.quantity:
+                raise ValueError(
+                    f"Approved ({approved}) + Damaged ({damaged}) exceeds returned quantity "
+                    f"({item_obj.quantity}) for {item_obj.variant.sku}."
+                )
+            inspection_map[item_id] = (approved, damaged)
+    else:
+        for item_obj in return_items:
+            inspection_map[item_obj.id] = (item_obj.quantity, 0)
+
+    warehouse_branch = locked_return.branch or get_default_warehouse()
+    if warehouse_branch is None:
+        raise ValueError("No default warehouse configured to restock returned items.")
+
+    total_restocked = 0
+    total_damaged = 0
+    for item_obj in return_items:
+        approved, damaged = inspection_map.get(item_obj.id, (0, item_obj.quantity))
+        item_obj.approved_restock_qty = approved
+        item_obj.damaged_qty = damaged
+        item_obj.save(update_fields=["approved_restock_qty", "damaged_qty", "updated_at"])
+
+        total_restocked += approved
+        total_damaged += damaged
+        if approved > 0:
+            adjust_stock(
+                branch=warehouse_branch,
+                variant=item_obj.variant,
+                quantity_change=approved,
+                movement_type=StockMovement.MovementType.RETURN_IN,
+                user=user,
+                reference_id=locked_return.return_number,
+                notes=(
+                    f"Return Inspected & Restocked ({locked_return.return_number} / "
+                    f"{locked_return.original_sale.chalan_number or locked_return.original_sale.invoice_number})"
+                    + (f": {inspection_notes.strip()}" if inspection_notes and inspection_notes.strip() else "")
+                ),
+            )
+
+    locked_return.inspection_status = SaleReturn.InspectionStatus.CONFIRMED_RESTOCKED
+    locked_return.inspected_by = user
+    locked_return.inspected_at = timezone.now()
+    locked_return.inspection_notes = (inspection_notes or "").strip()
+    locked_return.save(
+        update_fields=[
+            "inspection_status",
+            "inspected_by",
+            "inspected_at",
+            "inspection_notes",
+            "updated_at",
+        ]
+    )
+
+    log_activity(
+        actor=user,
+        category=ActivityLog.Category.RETURN,
+        action="Return Confirmed & Restocked",
+        description=(
+            f"Inspected {locked_return.return_number}: restocked {total_restocked} good unit(s) "
+            f"to warehouse, marked {total_damaged} unit(s) damaged."
+        ),
+        reference_number=locked_return.return_number,
+        metadata={
+            "return_id": str(locked_return.id),
+            "restocked_qty": total_restocked,
+            "damaged_qty": total_damaged,
+        },
+    )
+
+    return (
+        SaleReturn.objects.select_related(
+            "original_sale",
+            "original_sale__customer",
+            "original_sale__outlet",
+            "branch",
+            "processed_by__user",
+            "inspected_by",
+        )
+        .prefetch_related("items__variant__product")
+        .get(pk=locked_return.pk)
+    )
+
+
+@transaction.atomic
+def reject_return_damaged(
+    sale_return: SaleReturn,
+    inspection_notes: str,
+    user,
+) -> SaleReturn:
+    """
+    Mark a PENDING_INSPECTION SaleReturn as REJECTED_DAMAGED (0 units added to sellable stock).
+    """
+    locked_return = (
+        SaleReturn.objects.select_for_update(of=("self",))
+        .select_related("original_sale", "branch")
+        .get(pk=sale_return.pk)
+    )
+    if locked_return.inspection_status != SaleReturn.InspectionStatus.PENDING_INSPECTION:
+        raise ValueError(
+            f"Return {locked_return.return_number} has already been inspected "
+            f"(status: {locked_return.inspection_status})."
+        )
+
+    total_damaged = 0
+    for item_obj in locked_return.items.all():
+        item_obj.approved_restock_qty = 0
+        item_obj.damaged_qty = item_obj.quantity
+        item_obj.save(update_fields=["approved_restock_qty", "damaged_qty", "updated_at"])
+        total_damaged += item_obj.quantity
+
+    locked_return.inspection_status = SaleReturn.InspectionStatus.REJECTED_DAMAGED
+    locked_return.inspected_by = user
+    locked_return.inspected_at = timezone.now()
+    locked_return.inspection_notes = (inspection_notes or "").strip()
+    locked_return.save(
+        update_fields=[
+            "inspection_status",
+            "inspected_by",
+            "inspected_at",
+            "inspection_notes",
+            "updated_at",
+        ]
+    )
+
+    log_activity(
+        actor=user,
+        category=ActivityLog.Category.RETURN,
+        action="Return Rejected (Damaged)",
+        description=(
+            f"Marked {locked_return.return_number} ({total_damaged} unit(s)) as damaged/rejected — "
+            f"0 units added to sellable warehouse stock."
+            + (f" Notes: {locked_return.inspection_notes}" if locked_return.inspection_notes else "")
+        ),
+        reference_number=locked_return.return_number,
+        metadata={"return_id": str(locked_return.id), "damaged_qty": total_damaged},
+    )
+
+    return (
+        SaleReturn.objects.select_related(
+            "original_sale",
+            "original_sale__customer",
+            "original_sale__outlet",
+            "branch",
+            "processed_by__user",
+            "inspected_by",
+        )
+        .prefetch_related("items__variant__product")
+        .get(pk=locked_return.pk)
     )

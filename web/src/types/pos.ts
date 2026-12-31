@@ -671,12 +671,22 @@ export interface TopSheetAPI {
 
 export type ReturnType = "REFUND" | "EXCHANGE";
 
+export type ReturnInspectionStatus =
+  | "PENDING_INSPECTION"
+  | "CONFIRMED_RESTOCKED"
+  | "REJECTED_DAMAGED";
+
 export interface SaleReturnItemAPI {
   id: string;
   variant: string;
   sku: string;
   product_name: string;
+  size?: string;
+  color?: string;
+  pack_size?: string;
   quantity: number;
+  approved_restock_qty: number;
+  damaged_qty: number;
   refund_amount: string;
   created_at: string;
   updated_at: string;
@@ -687,6 +697,9 @@ export interface SaleReturnAPI {
   return_number: string;
   original_sale: string;
   original_invoice_number: string;
+  original_chalan_number?: string | null;
+  customer_name?: string | null;
+  outlet_name?: string | null;
   branch: string;
   branch_code: string;
   processed_by: string | null;
@@ -694,6 +707,11 @@ export interface SaleReturnAPI {
   return_type: ReturnType;
   total_refund_amount: string;
   reason: string;
+  inspection_status: ReturnInspectionStatus;
+  inspected_by: number | null;
+  inspected_by_username: string | null;
+  inspected_at: string | null;
+  inspection_notes: string;
   items: SaleReturnItemAPI[];
   created_at: string;
   updated_at: string;
@@ -968,4 +986,53 @@ export interface AttendanceSheetResponse {
   days_in_month: number;
   dates: string[];
   employees: AttendanceSheetEmployeeRow[];
+}
+
+export type NotificationType =
+  | "LOW_STOCK"
+  | "OUT_OF_STOCK"
+  | "NEW_ORDER"
+  | "RETURN_PENDING"
+  | "DELIVERY_UPDATE";
+
+export interface NotificationAPI {
+  id: string;
+  notification_type: NotificationType;
+  title: string;
+  message: string;
+  reference_type: string;
+  reference_id: string;
+  link_url: string;
+  is_read: boolean;
+  created_for_roles: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationListResponse extends PaginatedResponse<NotificationAPI> {
+  unread_count: number;
+}
+
+export type ActivityLogCategory =
+  | "ORDER"
+  | "SALE_CHALAN"
+  | "DELIVERY"
+  | "STOCK_ISSUE"
+  | "RETURN"
+  | "GRN"
+  | "PAYMENT"
+  | "EXPENSE"
+  | "SYSTEM";
+
+export interface ActivityLogAPI {
+  id: string;
+  actor: number | null;
+  actor_username: string | null;
+  actor_name: string;
+  category: ActivityLogCategory;
+  action: string;
+  description: string;
+  reference_number: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
 }

@@ -716,6 +716,9 @@ class SaleVoidSerializer(serializers.Serializer):
 class SaleReturnItemSerializer(serializers.ModelSerializer):
     sku = serializers.CharField(source="variant.sku", read_only=True)
     product_name = serializers.CharField(source="variant.product.name", read_only=True)
+    size = serializers.CharField(source="variant.size", read_only=True)
+    color = serializers.CharField(source="variant.color", read_only=True)
+    pack_size = serializers.CharField(source="variant.pack_size", read_only=True)
 
     class Meta:
         model = SaleReturnItem
@@ -724,7 +727,12 @@ class SaleReturnItemSerializer(serializers.ModelSerializer):
             "variant",
             "sku",
             "product_name",
+            "size",
+            "color",
+            "pack_size",
             "quantity",
+            "approved_restock_qty",
+            "damaged_qty",
             "refund_amount",
             "created_at",
             "updated_at",
@@ -737,9 +745,29 @@ class SaleReturnSerializer(serializers.ModelSerializer):
         source="original_sale.invoice_number",
         read_only=True,
     )
+    original_chalan_number = serializers.CharField(
+        source="original_sale.chalan_number",
+        read_only=True,
+        default=None,
+    )
+    customer_name = serializers.CharField(
+        source="original_sale.customer.name",
+        read_only=True,
+        default=None,
+    )
+    outlet_name = serializers.CharField(
+        source="original_sale.outlet.name",
+        read_only=True,
+        default=None,
+    )
     branch_code = serializers.CharField(source="branch.code", read_only=True)
     processed_by_username = serializers.CharField(
         source="processed_by.user.username",
+        read_only=True,
+        default=None,
+    )
+    inspected_by_username = serializers.CharField(
+        source="inspected_by.username",
         read_only=True,
         default=None,
     )
@@ -752,6 +780,9 @@ class SaleReturnSerializer(serializers.ModelSerializer):
             "return_number",
             "original_sale",
             "original_invoice_number",
+            "original_chalan_number",
+            "customer_name",
+            "outlet_name",
             "branch",
             "branch_code",
             "processed_by",
@@ -759,11 +790,31 @@ class SaleReturnSerializer(serializers.ModelSerializer):
             "return_type",
             "total_refund_amount",
             "reason",
+            "inspection_status",
+            "inspected_by",
+            "inspected_by_username",
+            "inspected_at",
+            "inspection_notes",
             "items",
             "created_at",
             "updated_at",
         )
         read_only_fields = fields
+
+
+class SaleReturnInspectItemInputSerializer(serializers.Serializer):
+    item_id = serializers.UUIDField()
+    approved_restock_qty = serializers.IntegerField(min_value=0)
+    damaged_qty = serializers.IntegerField(min_value=0, default=0)
+
+
+class SaleReturnConfirmRestockSerializer(serializers.Serializer):
+    items = SaleReturnInspectItemInputSerializer(many=True, required=False, default=list)
+    inspection_notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class SaleReturnRejectSerializer(serializers.Serializer):
+    inspection_notes = serializers.CharField(required=False, allow_blank=True, default="")
 
 
 class SaleReturnItemInputSerializer(serializers.Serializer):

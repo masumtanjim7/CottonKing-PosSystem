@@ -1,5 +1,8 @@
 from django.db import IntegrityError, transaction
 
+from core.models import ActivityLog
+from core.services import log_activity, notify_low_stock_if_needed
+
 from .models import BranchStock, StockMovement, StockTransfer
 
 
@@ -61,6 +64,26 @@ def adjust_stock(
         notes=notes or "",
         created_by=user,
     )
+    notify_low_stock_if_needed(branch=branch, variant=variant, balance_after=new_balance)
+    if movement_type == StockMovement.MovementType.ADJUSTMENT and user is not None:
+        sign = "+" if quantity_change > 0 else ""
+        log_activity(
+            actor=user,
+            category=ActivityLog.Category.STOCK_ISSUE,
+            action="Stock Adjusted",
+            description=(
+                f"Adjusted {variant.product.name} ({variant.sku}) by {sign}{quantity_change} "
+                f"at {branch.code} (New balance: {new_balance})"
+                + (f" — {notes}" if notes else "")
+            ),
+            reference_number=reference_id or variant.sku,
+            metadata={
+                "variant_id": str(variant.id),
+                "sku": variant.sku,
+                "quantity_change": quantity_change,
+                "balance_after": new_balance,
+            },
+        )
     return movement
 
 

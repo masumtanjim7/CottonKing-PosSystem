@@ -220,6 +220,8 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
     "ENUM_NAME_OVERRIDES": {
         "AttendanceStatusEnum": "core.models.Attendance.Status",
+        "NotificationTypeEnum": "core.models.Notification.NotificationType",
+        "ActivityLogCategoryEnum": "core.models.ActivityLog.Category",
         "StockTransferStatusEnum": "inventory.models.StockTransfer.Status",
         "ShiftStatusEnum": "transactions.models.CashRegisterShift.Status",
         "PurchaseStatusEnum": "transactions.models.Purchase.Status",
@@ -227,6 +229,7 @@ SPECTACULAR_SETTINGS = {
         "SaleStatusEnum": "transactions.models.Sale.Status",
         "SaleGrnStatusEnum": "transactions.models.Sale.GrnStatus",
         "SaleBillSubmissionStatusEnum": "transactions.models.Sale.BillSubmissionStatus",
+        "SaleReturnInspectionStatusEnum": "transactions.models.SaleReturn.InspectionStatus",
         "TopSheetStatusEnum": "transactions.models.TopSheet.Status",
         "TopSheetItemStatusEnum": "transactions.models.TopSheetItem.Status",
         "SalePaymentMethodEnum": "transactions.models.SalePayment.Method",

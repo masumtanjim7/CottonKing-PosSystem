@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Attendance, Branch, BusinessSetting, StaffProfile
+from .models import ActivityLog, Attendance, Branch, BusinessSetting, Notification, StaffProfile
 
 
 @admin.register(Branch)
@@ -89,3 +89,33 @@ class BusinessSettingAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(Notification)
+class NotificationAdmin(admin.ModelAdmin):
+    list_display = (
+        "notification_type",
+        "title",
+        "reference_type",
+        "reference_id",
+        "is_read",
+        "created_at",
+    )
+    list_filter = ("notification_type", "is_read", "created_at")
+    search_fields = ("title", "message", "reference_id")
+    readonly_fields = ("id", "created_at", "updated_at")
+
+
+@admin.register(ActivityLog)
+class ActivityLogAdmin(admin.ModelAdmin):
+    list_display = (
+        "created_at",
+        "category",
+        "action",
+        "reference_number",
+        "actor",
+    )
+    list_filter = ("category", "created_at")
+    search_fields = ("action", "description", "reference_number", "actor__username")
+    date_hierarchy = "created_at"
+    readonly_fields = ("id", "created_at", "updated_at")

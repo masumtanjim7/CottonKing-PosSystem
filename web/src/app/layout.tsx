@@ -13,9 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "CottonKing POS — Enterprise Retail & Inventory",
+  title: "CottonKing",
   description:
-    "Point of Sale, Multi-Branch Inventory, Purchases, and Accounting Suite for CottonKing.",
+    "CottonKing Warehouse Distribution, Inventory, Billing & Accounting Suite.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

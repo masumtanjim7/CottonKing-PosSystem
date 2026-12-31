@@ -5,7 +5,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
-from .models import Attendance, Branch, BusinessSetting, StaffProfile
+from .models import ActivityLog, Attendance, Branch, BusinessSetting, Notification, StaffProfile
 from .permissions import get_or_create_staff_profile
 
 User = get_user_model()
@@ -33,20 +33,6 @@ class BranchSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = ("id", "created_at", "updated_at")
-
-
-class StaffDirectoryOptionSerializer(serializers.ModelSerializer):
-    username = serializers.CharField(source="user.username", read_only=True)
-    name = serializers.SerializerMethodField()
-
-    class Meta:
-        model = StaffProfile
-        fields = ("id", "name", "username", "role", "employee_code")
-        read_only_fields = fields
-
-    def get_name(self, obj) -> str:
-        full = f"{obj.user.first_name} {obj.user.last_name}".strip()
-        return full or obj.user.username
 
 
 class UserSummarySerializer(serializers.ModelSerializer):
@@ -425,3 +411,57 @@ class StaffDirectoryOptionSerializer(serializers.ModelSerializer):
     def get_name(self, obj) -> str:
         full = f"{obj.user.first_name} {obj.user.last_name}".strip()
         return full or obj.user.username
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Notification
+        fields = (
+            "id",
+            "notification_type",
+            "title",
+            "message",
+            "reference_type",
+            "reference_id",
+            "link_url",
+            "is_read",
+            "created_for_roles",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class NotificationMarkAllReadResponseSerializer(serializers.Serializer):
+    marked_count = serializers.IntegerField()
+
+
+class ActivityLogSerializer(serializers.ModelSerializer):
+    actor_username = serializers.CharField(
+        source="actor.username",
+        read_only=True,
+        default=None,
+    )
+    actor_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ActivityLog
+        fields = (
+            "id",
+            "actor",
+            "actor_username",
+            "actor_name",
+            "category",
+            "action",
+            "description",
+            "reference_number",
+            "metadata",
+            "created_at",
+        )
+        read_only_fields = fields
+
+    def get_actor_name(self, obj) -> str:
+        if obj.actor is None:
+            return "System"
+        full = f"{obj.actor.first_name} {obj.actor.last_name}".strip()
+        return full or obj.actor.username

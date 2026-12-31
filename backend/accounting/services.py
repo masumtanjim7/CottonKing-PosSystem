@@ -3,7 +3,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from core.models import get_default_warehouse
+from core.models import ActivityLog, get_default_warehouse
+from core.services import log_activity
 
 from .models import Account, Expense, ExpenseCategory, JournalEntry, JournalLine
 
@@ -410,8 +411,6 @@ def post_customer_payment_entry(payment, user) -> JournalEntry | None:
     accounts = ensure_default_accounts()
     debit_account = accounts["1000"] if payment.method == "CASH" else accounts["1010"]
 
-    from core.models import get_default_warehouse
-
     branch = payment.sale.branch if payment.sale_id else get_default_warehouse()
 
     lines = [
@@ -570,6 +569,23 @@ def record_expense(validated_data: dict, user) -> Expense:
         reference_id=expense.expense_number,
         description=f"Operating expense: {category.name}{desc_suffix}",
         created_by=user,
+    )
+
+    log_activity(
+        actor=user,
+        category=ActivityLog.Category.EXPENSE,
+        action="Operating Expense Recorded",
+        description=(
+            f"Recorded {category.name} expense of ৳{amount:.2f} via {payment_method}"
+            + (f" ({notes})" if notes else "")
+        ),
+        reference_number=expense.expense_number,
+        metadata={
+            "expense_id": str(expense.id),
+            "category": category.name,
+            "amount": f"{amount:.2f}",
+            "payment_method": payment_method,
+        },
     )
 
     return Expense.objects.select_related(

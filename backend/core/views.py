@@ -1,7 +1,9 @@
 import calendar
 from datetime import date as dt_date
 
+import django_filters
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -13,7 +15,15 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from .models import Attendance, Branch, BusinessSetting, StaffProfile, get_default_warehouse
+from .models import (
+    ActivityLog,
+    Attendance,
+    Branch,
+    BusinessSetting,
+    Notification,
+    StaffProfile,
+    get_default_warehouse,
+)
 from .permissions import (
     IsAdminOrReadOnly,
     IsAdminOrSuperAdmin,
@@ -21,6 +31,7 @@ from .permissions import (
     get_or_create_staff_profile,
 )
 from .serializers import (
+    ActivityLogSerializer,
     AttendanceBulkMarkResponseSerializer,
     AttendanceBulkMarkSerializer,
     AttendanceCheckInSerializer,
@@ -32,6 +43,8 @@ from .serializers import (
     CustomTokenObtainPairSerializer,
     LoginResponseSerializer,
     MeSerializer,
+    NotificationMarkAllReadResponseSerializer,
+    NotificationSerializer,
     StaffDirectoryOptionSerializer,
     StaffProfileSerializer,
 )
@@ -381,3 +394,81 @@ class BusinessSettingView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class NotificationFilter(django_filters.FilterSet):
+    unread_only = django_filters.BooleanFilter(method="filter_unread_only")
+
+    class Meta:
+        model = Notification
+        fields = ["notification_type", "is_read", "reference_type", "unread_only"]
+
+    def filter_unread_only(self, queryset, name, value):
+        if value is True:
+            return queryset.filter(is_read=False)
+        return queryset
+
+
+@extend_schema(tags=["Notifications"])
+class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Notification.objects.all()
+    serializer_class = NotificationSerializer
+    permission_classes = [IsAuthenticated]
+    filterset_class = NotificationFilter
+    search_fields = ["title", "message", "reference_id"]
+    ordering_fields = ["created_at", "is_read", "notification_type"]
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        unread_count = Notification.objects.filter(is_read=False).count()
+        if isinstance(response.data, dict):
+            response.data["unread_count"] = unread_count
+        return response
+
+    @extend_schema(request=None, responses={200: NotificationSerializer})
+    @action(detail=True, methods=["post"], url_path="mark-read")
+    def mark_read_action(self, request, pk=None):
+        notification = self.get_object()
+        if not notification.is_read:
+            notification.is_read = True
+            notification.save(update_fields=["is_read", "updated_at"])
+        return Response(NotificationSerializer(notification).data, status=status.HTTP_200_OK)
+
+    @extend_schema(request=None, responses={200: NotificationMarkAllReadResponseSerializer})
+    @action(detail=False, methods=["post"], url_path="mark-all-read")
+    def mark_all_read_action(self, request):
+        marked = Notification.objects.filter(is_read=False).update(is_read=True)
+        return Response({"marked_count": marked}, status=status.HTTP_200_OK)
+
+
+class ActivityLogFilter(django_filters.FilterSet):
+    start_date = django_filters.DateFilter(field_name="created_at__date", lookup_expr="gte")
+    end_date = django_filters.DateFilter(field_name="created_at__date", lookup_expr="lte")
+    q = django_filters.CharFilter(method="filter_q")
+
+    class Meta:
+        model = ActivityLog
+        fields = ["category", "actor", "start_date", "end_date", "q"]
+
+    def filter_q(self, queryset, name, value):
+        term = (value or "").strip()
+        if not term:
+            return queryset
+        return queryset.filter(
+            Q(action__icontains=term)
+            | Q(description__icontains=term)
+            | Q(reference_number__icontains=term)
+            | Q(actor__username__icontains=term)
+            | Q(actor__first_name__icontains=term)
+            | Q(actor__last_name__icontains=term)
+        )
+
+
+@extend_schema(tags=["Activity Log"])
+class ActivityLogViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = ActivityLog.objects.select_related("actor").all()
+    serializer_class = ActivityLogSerializer
+    permission_classes = [IsAuthenticated]
+    filterset_class = ActivityLogFilter
+    search_fields = ["action", "description", "reference_number", "actor__username"]
+    ordering_fields = ["created_at", "category"]

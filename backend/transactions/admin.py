@@ -177,7 +177,7 @@ class SaleReturnItemInline(admin.TabularInline):
     model = SaleReturnItem
     extra = 0
     autocomplete_fields = ("variant",)
-    fields = ("variant", "quantity", "refund_amount")
+    fields = ("variant", "quantity", "approved_restock_qty", "damaged_qty", "refund_amount")
 
 
 @admin.register(SaleReturn)
@@ -188,17 +188,21 @@ class SaleReturnAdmin(admin.ModelAdmin):
         "branch",
         "processed_by",
         "return_type",
+        "inspection_status",
+        "inspected_by",
         "total_refund_amount",
         "created_at",
     )
-    list_filter = ("return_type", "branch", "created_at")
+    list_filter = ("inspection_status", "return_type", "branch", "created_at")
     search_fields = (
         "return_number",
         "original_sale__invoice_number",
+        "original_sale__chalan_number",
         "processed_by__user__username",
         "reason",
+        "inspection_notes",
     )
-    autocomplete_fields = ("original_sale", "branch", "processed_by")
+    autocomplete_fields = ("original_sale", "branch", "processed_by", "inspected_by")
     readonly_fields = ("id", "created_at", "updated_at")
     inlines = [SaleReturnItemInline]
 

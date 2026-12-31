@@ -179,7 +179,7 @@ class TransactionsAPITest(TestCase):
         self.assertEqual(close_resp.data["expected_cash"], "2050.00")
         self.assertEqual(close_resp.data["discrepancy"], "-10.00")
 
-        # Return 1 unit -> stock goes 8 -> 9
+        # Return 1 unit -> held in PENDING_INSPECTION quarantine (stock stays 8 until confirmed!)
         ret_resp = self.client.post(
             "/api/v1/transactions/returns/",
             {
@@ -193,10 +193,59 @@ class TransactionsAPITest(TestCase):
         self.assertEqual(ret_resp.status_code, status.HTTP_201_CREATED)
         self.assertEqual(ret_resp.data["total_refund_amount"], "525.00")
         self.assertEqual(
+            ret_resp.data["inspection_status"],
+            SaleReturn.InspectionStatus.PENDING_INSPECTION,
+        )
+        self.assertEqual(
+            BranchStock.objects.get(branch=self.branch, variant=self.variant).quantity,
+            8,
+        )
+        self.assertEqual(SaleReturn.objects.count(), 1)
+
+        # Cashier cannot confirm warehouse return inspection (403)
+        return_item_id = ret_resp.data["items"][0]["id"]
+        forbidden_confirm = self.client.post(
+            f"/api/v1/transactions/returns/{ret_resp.data['id']}/confirm-restock/",
+            {
+                "inspection_notes": "Attempt by cashier",
+                "items": [
+                    {
+                        "item_id": return_item_id,
+                        "approved_restock_qty": 1,
+                        "damaged_qty": 0,
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(forbidden_confirm.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Warehouse manager/admin inspection confirms 1 unit good -> stock moves 8 -> 9
+        self.client.force_authenticate(user=self.admin)
+        confirm_resp = self.client.post(
+            f"/api/v1/transactions/returns/{ret_resp.data['id']}/confirm-restock/",
+            {
+                "inspection_notes": "Checked, seal intact",
+                "items": [
+                    {
+                        "item_id": return_item_id,
+                        "approved_restock_qty": 1,
+                        "damaged_qty": 0,
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(confirm_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            confirm_resp.data["inspection_status"],
+            SaleReturn.InspectionStatus.CONFIRMED_RESTOCKED,
+        )
+        self.assertEqual(
             BranchStock.objects.get(branch=self.branch, variant=self.variant).quantity,
             9,
         )
-        self.assertEqual(SaleReturn.objects.count(), 1)
+        self.client.force_authenticate(user=self.cashier)
 
         # Returning 2 more exceeds original sold qty (2) -> 400
         over_ret = self.client.post(
@@ -714,6 +763,7 @@ class TransactionsAPITest(TestCase):
         )
 
         # 3. Record short-received GRN with restock_shortage=True returning 3 units
+        # CRITICAL: Returned items are quarantined in PENDING_INSPECTION (stock stays 90 until inspected!)
         sale_item_id = sale_resp["items"][0]["id"]
         grn_resp = self.client.post(
             f"/api/v1/transactions/sales/{sale_resp['id']}/record-grn/",
@@ -730,21 +780,79 @@ class TransactionsAPITest(TestCase):
         )
         self.assertEqual(grn_resp.status_code, status.HTTP_200_OK)
 
-        # Warehouse stock restocked 90 -> 93 with RETURN_IN movement
+        # Warehouse stock stays 90 until inspected & confirmed
         self.assertEqual(
             BranchStock.objects.get(branch=self.branch, variant=self.variant).quantity,
-            93,
+            90,
         )
-        chalan_no = sale_resp["chalan_number"]
+        pending_ret = SaleReturn.objects.get(
+            original_sale_id=sale_resp["id"],
+            inspection_status=SaleReturn.InspectionStatus.PENDING_INSPECTION,
+        )
+        pending_item = pending_ret.items.first()
+        self.assertEqual(pending_item.quantity, 3)
+
+        # 4. Inspect return: 2 good for restock, 1 damaged -> stock moves 90 -> 92 ONLY
+        confirm_resp = self.client.post(
+            f"/api/v1/transactions/returns/{pending_ret.id}/confirm-restock/",
+            {
+                "inspection_notes": "2 pcs good, 1 torn packaging",
+                "items": [
+                    {
+                        "item_id": str(pending_item.id),
+                        "approved_restock_qty": 2,
+                        "damaged_qty": 1,
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(confirm_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            confirm_resp.data["inspection_status"],
+            SaleReturn.InspectionStatus.CONFIRMED_RESTOCKED,
+        )
+        self.assertEqual(
+            BranchStock.objects.get(branch=self.branch, variant=self.variant).quantity,
+            92,
+        )
         self.assertTrue(
             StockMovement.objects.filter(
                 branch=self.branch,
                 variant=self.variant,
                 movement_type=StockMovement.MovementType.RETURN_IN,
-                quantity_change=3,
-                notes=f"GRN Short-Receive Restock - Chalan {chalan_no}",
+                quantity_change=2,
+                reference_id=pending_ret.return_number,
             ).exists()
         )
+
+        # 5. Also verify rejecting a return adds 0 to stock
+        ret2 = self.client.post(
+            "/api/v1/transactions/returns/",
+            {
+                "original_sale": sale_resp["id"],
+                "return_type": "REFUND",
+                "reason": "Water damaged",
+                "items": [{"variant": str(self.variant.id), "quantity": 1}],
+            },
+            format="json",
+        )
+        self.assertEqual(ret2.status_code, status.HTTP_201_CREATED)
+        rej = self.client.post(
+            f"/api/v1/transactions/returns/{ret2.data['id']}/reject/",
+            {"inspection_notes": "Unsellable water damage"},
+            format="json",
+        )
+        self.assertEqual(rej.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            rej.data["inspection_status"],
+            SaleReturn.InspectionStatus.REJECTED_DAMAGED,
+        )
+        self.assertEqual(
+            BranchStock.objects.get(branch=self.branch, variant=self.variant).quantity,
+            92,
+        )
+
         # Original Sale & SaleItem quantities stay 100% untouched!
         sale_obj = Sale.objects.get(pk=sale_resp["id"])
         self.assertEqual(sale_obj.total_amount, Decimal("4200.00"))
