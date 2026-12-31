@@ -12,10 +12,29 @@ class BranchStockSerializer(serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     sku = serializers.CharField(source="variant.sku", read_only=True)
     barcode = serializers.CharField(source="variant.barcode", read_only=True)
+    base_barcode = serializers.CharField(source="variant.base_barcode", read_only=True)
     product_name = serializers.CharField(source="variant.product.name", read_only=True)
     size = serializers.CharField(source="variant.size", read_only=True)
     color = serializers.CharField(source="variant.color", read_only=True)
     pack_size = serializers.CharField(source="variant.pack_size", read_only=True)
+    cost_price = serializers.DecimalField(
+        source="variant.cost_price",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    trade_price = serializers.DecimalField(
+        source="variant.trade_price",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    mrp = serializers.DecimalField(
+        source="variant.mrp",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
     low_stock_threshold = serializers.IntegerField(
         source="variant.low_stock_threshold",
         read_only=True,
@@ -32,10 +51,14 @@ class BranchStockSerializer(serializers.ModelSerializer):
             "variant",
             "sku",
             "barcode",
+            "base_barcode",
             "product_name",
             "size",
             "color",
             "pack_size",
+            "cost_price",
+            "trade_price",
+            "mrp",
             "quantity",
             "low_stock_threshold",
             "is_low_stock",

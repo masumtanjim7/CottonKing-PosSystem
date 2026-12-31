@@ -87,5 +87,6 @@ export function getDefaultRouteForRole(
 ): string {
   const role = resolveEffectiveRole(user, staffProfile);
   if (role === "CASHIER") return "/pos";
+  if (role === "ACCOUNTANT") return "/accounting";
   return "/dashboard";
 }

@@ -1,23 +1,20 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
-  ArrowLeftRight,
-  ArrowRight,
+  Banknote,
   Boxes,
   CheckCircle2,
   ClipboardList,
   Download,
+  Layers,
   Loader2,
-  PackageCheck,
-  Plus,
+  Package,
   RefreshCw,
   Search,
   SlidersHorizontal,
-  Trash2,
-  Truck,
   X,
 } from "lucide-react";
 
@@ -30,11 +27,9 @@ import type {
   ProductVariantAPI,
   StockMovementAPI,
   StockMovementType,
-  StockTransferAPI,
-  StockTransferStatus,
 } from "@/types/pos";
 
-type InventoryTab = "stock" | "transfers" | "movements";
+type InventoryTab = "stock" | "movements";
 
 interface ToastState {
   id: number;
@@ -42,27 +37,12 @@ interface ToastState {
   tone: "success" | "error";
 }
 
-interface TransferItemDraft {
-  id: string;
-  variant: string;
-  quantity: string;
-}
-
 const MOVEMENT_TYPES: Array<{ value: StockMovementType; label: string }> = [
   { value: "PURCHASE_IN", label: "Purchase In" },
   { value: "SALE_OUT", label: "Sale Out" },
-  { value: "TRANSFER_IN", label: "Transfer In" },
-  { value: "TRANSFER_OUT", label: "Transfer Out" },
   { value: "ADJUSTMENT", label: "Adjustment" },
   { value: "RETURN_IN", label: "Return In" },
 ];
-
-const TRANSFER_STATUS_STYLES: Record<StockTransferStatus, string> = {
-  PENDING: "border-amber-500/35 bg-amber-500/15 text-amber-300",
-  IN_TRANSIT: "border-sky-500/35 bg-sky-500/15 text-sky-300",
-  RECEIVED: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
-  CANCELLED: "border-rose-500/35 bg-rose-500/15 text-rose-300",
-};
 
 const MOVEMENT_BADGE_STYLES: Record<StockMovementType, string> = {
   PURCHASE_IN: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
@@ -73,27 +53,35 @@ const MOVEMENT_BADGE_STYLES: Record<StockMovementType, string> = {
   ADJUSTMENT: "bg-amber-500/15 text-amber-300 border-amber-500/30",
 };
 
+function formatBdtWhole(value: number): string {
+  return `৳${Math.round(value).toLocaleString("en-IN")}`;
+}
+
+function formatPriceShort(raw: string | number | undefined): string {
+  const num = typeof raw === "string" ? parseFloat(raw) : Number(raw ?? 0);
+  if (!Number.isFinite(num)) return "৳0";
+  return Number.isInteger(num)
+    ? `৳${num.toLocaleString("en-IN")}`
+    : `৳${num.toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+}
+
 export default function InventoryPage() {
   const accessToken = useAuthStore((s) => s.accessToken);
   const hasHydrated = useAuthStore((s) => s.hasHydrated);
-  const branches = useAuthStore((s) => s.branches);
   const selectedBranch = useAuthStore((s) => s.selectedBranch);
   const globalBranchId = selectedBranch?.id ?? "";
 
   const [activeTab, setActiveTab] = useState<InventoryTab>("stock");
   const [refreshing, setRefreshing] = useState(false);
 
-  // Branch Stock state
+  // Warehouse Stock state (load full warehouse inventory once and filter cleanly client-side for instant KPIs + search)
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [stockSearch, setStockSearch] = useState("");
-  const [branchStocks, setBranchStocks] = useState<BranchStockAPI[]>([]);
+  const [warehouseStocks, setWarehouseStocks] = useState<BranchStockAPI[]>([]);
   const [stockLoading, setStockLoading] = useState(true);
-
-  // Transfers state
-  const [transfers, setTransfers] = useState<StockTransferAPI[]>([]);
-  const [transferStatusFilter, setTransferStatusFilter] = useState<string>("");
-  const [transfersLoading, setTransfersLoading] = useState(false);
-  const [busyTransferId, setBusyTransferId] = useState<string | null>(null);
 
   // Movement Ledger state
   const [movements, setMovements] = useState<StockMovementAPI[]>([]);
@@ -101,7 +89,7 @@ export default function InventoryPage() {
   const [movementSearch, setMovementSearch] = useState("");
   const [movementsLoading, setMovementsLoading] = useState(false);
 
-  // All variants (for New Transfer modal & manual stock adjustment)
+  // Variants catalog (for manual stock adjustment picker & price fallback)
   const [allVariants, setAllVariants] = useState<ProductVariantAPI[]>([]);
 
   // Adjust Stock Modal state
@@ -117,17 +105,6 @@ export default function InventoryPage() {
   const [adjustNotes, setAdjustNotes] = useState("");
   const [adjustSaving, setAdjustSaving] = useState(false);
   const [adjustError, setAdjustError] = useState<string | null>(null);
-
-  // New Stock Transfer Modal state
-  const [transferModalOpen, setTransferModalOpen] = useState(false);
-  const [trfFromBranch, setTrfFromBranch] = useState("");
-  const [trfToBranch, setTrfToBranch] = useState("");
-  const [trfNotes, setTrfNotes] = useState("");
-  const [trfItems, setTrfItems] = useState<TransferItemDraft[]>([
-    { id: "row-1", variant: "", quantity: "1" },
-  ]);
-  const [trfSaving, setTrfSaving] = useState(false);
-  const [trfError, setTrfError] = useState<string | null>(null);
 
   // Toast
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -145,27 +122,15 @@ export default function InventoryPage() {
   // Always scoped to CottonKing Main Warehouse
   const effectiveBranchId = globalBranchId;
 
-  const fetchBranchStock = useCallback(async () => {
-    const params: Record<string, string | boolean> = {};
+  const fetchWarehouseStock = useCallback(async () => {
+    const params: Record<string, string> = {};
     if (effectiveBranchId) params.branch = effectiveBranchId;
-    if (lowStockOnly) params.low_stock = true;
-    if (stockSearch.trim()) params.search = stockSearch.trim();
     const list = await fetchAllPages<BranchStockAPI>(
       "/inventory/branch-stock/",
       params
     );
-    setBranchStocks(list);
-  }, [effectiveBranchId, lowStockOnly, stockSearch]);
-
-  const fetchTransfers = useCallback(async () => {
-    const params: Record<string, string> = {};
-    if (transferStatusFilter) params.status = transferStatusFilter;
-    const list = await fetchAllPages<StockTransferAPI>(
-      "/inventory/transfers/",
-      params
-    );
-    setTransfers(list);
-  }, [transferStatusFilter]);
+    setWarehouseStocks(list);
+  }, [effectiveBranchId]);
 
   const fetchMovements = useCallback(async () => {
     const params: Record<string, string> = {};
@@ -179,7 +144,7 @@ export default function InventoryPage() {
     setMovements(data.results || []);
   }, [effectiveBranchId, movementTypeFilter, movementSearch]);
 
-  // Initial load of variants catalog for modals
+  // Initial load of variants catalog for modal & price enrichment
   useEffect(() => {
     if (!hasHydrated || !accessToken) return;
     let active = true;
@@ -195,22 +160,23 @@ export default function InventoryPage() {
     };
   }, [hasHydrated, accessToken]);
 
-  // Load Branch Stock when filters change
+  // Load Warehouse Stock
   useEffect(() => {
     if (!hasHydrated || !accessToken || activeTab !== "stock") return;
     let active = true;
-    const params: Record<string, string | boolean> = {};
+    const params: Record<string, string> = {};
     if (effectiveBranchId) params.branch = effectiveBranchId;
-    if (lowStockOnly) params.low_stock = true;
-    if (stockSearch.trim()) params.search = stockSearch.trim();
 
     fetchAllPages<BranchStockAPI>("/inventory/branch-stock/", params)
       .then((list) => {
-        if (active) setBranchStocks(list);
+        if (active) setWarehouseStocks(list);
       })
       .catch((err) => {
         if (active) {
-          showToast(extractApiError(err, "Failed to load branch stock."), "error");
+          showToast(
+            extractApiError(err, "Failed to load warehouse stock."),
+            "error"
+          );
         }
       })
       .finally(() => {
@@ -220,43 +186,7 @@ export default function InventoryPage() {
     return () => {
       active = false;
     };
-  }, [
-    hasHydrated,
-    accessToken,
-    activeTab,
-    effectiveBranchId,
-    lowStockOnly,
-    stockSearch,
-    showToast,
-  ]);
-
-  // Load Transfers when Transfers tab active
-  useEffect(() => {
-    if (!hasHydrated || !accessToken || activeTab !== "transfers") return;
-    let active = true;
-    const params: Record<string, string> = {};
-    if (transferStatusFilter) params.status = transferStatusFilter;
-
-    fetchAllPages<StockTransferAPI>("/inventory/transfers/", params)
-      .then((list) => {
-        if (active) setTransfers(list);
-      })
-      .catch((err) => {
-        if (active) {
-          showToast(
-            extractApiError(err, "Failed to load stock transfers."),
-            "error"
-          );
-        }
-      })
-      .finally(() => {
-        if (active) setTransfersLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [hasHydrated, accessToken, activeTab, transferStatusFilter, showToast]);
+  }, [hasHydrated, accessToken, activeTab, effectiveBranchId, showToast]);
 
   // Load Movement Ledger when Movements tab active
   useEffect(() => {
@@ -297,11 +227,66 @@ export default function InventoryPage() {
     showToast,
   ]);
 
+  const variantLookup = useMemo(() => {
+    const map = new Map<string, ProductVariantAPI>();
+    for (const v of allVariants) {
+      map.set(v.id, v);
+    }
+    return map;
+  }, [allVariants]);
+
+  const kpiSummary = useMemo(() => {
+    let totalUnits = 0;
+    let lowStockCount = 0;
+    let estimatedValue = 0;
+
+    for (const row of warehouseStocks) {
+      const qty = Math.max(0, row.quantity);
+      totalUnits += qty;
+      if (row.is_low_stock || row.quantity <= row.low_stock_threshold) {
+        lowStockCount += 1;
+      }
+      const fallback = variantLookup.get(row.variant);
+      const tp = parseFloat(
+        row.trade_price ?? fallback?.trade_price ?? fallback?.wholesale_price ?? "0"
+      );
+      const cost = parseFloat(row.cost_price ?? fallback?.cost_price ?? "0");
+      const unitVal = Number.isFinite(tp) && tp > 0 ? tp : Number.isFinite(cost) ? cost : 0;
+      estimatedValue += qty * unitVal;
+    }
+
+    return {
+      totalVariants: warehouseStocks.length,
+      totalUnits,
+      lowStockCount,
+      estimatedValue,
+    };
+  }, [warehouseStocks, variantLookup]);
+
+  const filteredStocks = useMemo(() => {
+    const q = stockSearch.trim().toLowerCase();
+    return warehouseStocks.filter((row) => {
+      if (lowStockOnly && !row.is_low_stock && row.quantity > row.low_stock_threshold) {
+        return false;
+      }
+      if (!q) return true;
+      const fallback = variantLookup.get(row.variant);
+      const baseCode = (row.base_barcode || fallback?.base_barcode || "").toLowerCase();
+      return (
+        row.product_name.toLowerCase().includes(q) ||
+        row.sku.toLowerCase().includes(q) ||
+        (row.barcode || "").toLowerCase().includes(q) ||
+        baseCode.includes(q) ||
+        (row.size || "").toLowerCase().includes(q) ||
+        (row.color || "").toLowerCase().includes(q)
+      );
+    });
+  }, [warehouseStocks, lowStockOnly, stockSearch, variantLookup]);
+
   async function handleManualRefresh() {
     setRefreshing(true);
     try {
-      if (activeTab === "stock") await fetchBranchStock();
-      if (activeTab === "transfers") await fetchTransfers();
+      if (activeTab === "stock") await fetchWarehouseStock();
       if (activeTab === "movements") await fetchMovements();
     } catch (err) {
       showToast(extractApiError(err, "Refresh failed."), "error");
@@ -314,7 +299,7 @@ export default function InventoryPage() {
   function openAdjustModalFromRow(row: BranchStockAPI) {
     setAdjustBranchId(row.branch);
     setAdjustVariantId(row.variant);
-    setAdjustVariantLabel(`${row.product_name} (${row.sku}) — ${row.branch_code}`);
+    setAdjustVariantLabel(`${row.product_name} (${row.sku})`);
     setAdjustCurrentQty(row.quantity);
     setAdjustQtyChange("");
     setAdjustMovementType("ADJUSTMENT");
@@ -325,7 +310,7 @@ export default function InventoryPage() {
   }
 
   function openGenericAdjustModal() {
-    setAdjustBranchId(effectiveBranchId || branches[0]?.id || "");
+    setAdjustBranchId(effectiveBranchId || "");
     setAdjustVariantId(allVariants[0]?.id || "");
     setAdjustVariantLabel("");
     setAdjustCurrentQty(null);
@@ -363,132 +348,16 @@ export default function InventoryPage() {
       });
       setAdjustModalOpen(false);
       showToast(
-        `Adjusted ${data.sku} at ${data.branch_code} by ${
+        `Adjusted ${data.sku} by ${
           delta > 0 ? `+${delta}` : delta
         }. New balance: ${data.balance_after}.`
       );
-      await fetchBranchStock();
+      await fetchWarehouseStock();
+      window.dispatchEvent(new Event("cottonking:notifications-changed"));
     } catch (err) {
       setAdjustError(extractApiError(err, "Stock adjustment failed."));
     } finally {
       setAdjustSaving(false);
-    }
-  }
-
-  // ---- Stock Transfers ----
-  function openNewTransferModal() {
-    const wh = branches.find((b) => b.branch_type === "WAREHOUSE") ?? branches[0];
-    const out =
-      branches.find((b) => b.id !== wh?.id && b.branch_type === "OUTLET") ??
-      branches.find((b) => b.id !== wh?.id) ??
-      branches[0];
-    setTrfFromBranch(wh?.id || "");
-    setTrfToBranch(out?.id || "");
-    setTrfNotes("");
-    setTrfItems([
-      { id: `row-${Date.now()}`, variant: allVariants[0]?.id || "", quantity: "5" },
-    ]);
-    setTrfError(null);
-    setTransferModalOpen(true);
-  }
-
-  function addTransferRow() {
-    setTrfItems((prev) => [
-      ...prev,
-      { id: `row-${Date.now()}-${prev.length}`, variant: "", quantity: "1" },
-    ]);
-  }
-
-  function updateTransferRow(id: string, patch: Partial<TransferItemDraft>) {
-    setTrfItems((prev) =>
-      prev.map((row) => (row.id === id ? { ...row, ...patch } : row))
-    );
-  }
-
-  function removeTransferRow(id: string) {
-    setTrfItems((prev) =>
-      prev.length > 1 ? prev.filter((row) => row.id !== id) : prev
-    );
-  }
-
-  async function handleCreateTransfer(e: FormEvent) {
-    e.preventDefault();
-    setTrfError(null);
-
-    if (!trfFromBranch || !trfToBranch) {
-      setTrfError("Select both source and destination branches.");
-      return;
-    }
-    if (trfFromBranch === trfToBranch) {
-      setTrfError("Source and destination branches must be different.");
-      return;
-    }
-
-    const parsedItems = trfItems
-      .map((row) => ({
-        variant: row.variant,
-        quantity: parseInt(row.quantity, 10),
-      }))
-      .filter((row) => row.variant && Number.isFinite(row.quantity) && row.quantity > 0);
-
-    if (parsedItems.length === 0) {
-      setTrfError("Add at least one variant with a positive quantity.");
-      return;
-    }
-
-    setTrfSaving(true);
-    try {
-      const { data } = await api.post<StockTransferAPI>("/inventory/transfers/", {
-        from_branch: trfFromBranch,
-        to_branch: trfToBranch,
-        notes: trfNotes.trim(),
-        items: parsedItems,
-      });
-      setTransferModalOpen(false);
-      showToast(`Created transfer ${data.transfer_number} (PENDING).`);
-      setActiveTab("transfers");
-      await fetchTransfers();
-    } catch (err) {
-      setTrfError(extractApiError(err, "Failed to create stock transfer."));
-    } finally {
-      setTrfSaving(false);
-    }
-  }
-
-  async function handleDispatchTransfer(transfer: StockTransferAPI) {
-    setBusyTransferId(transfer.id);
-    try {
-      const { data } = await api.post<StockTransferAPI>(
-        `/inventory/transfers/${transfer.id}/dispatch/`
-      );
-      showToast(
-        `Dispatched ${data.transfer_number} (${data.from_branch_code} → ${data.to_branch_code}).`
-      );
-      await fetchTransfers();
-    } catch (err) {
-      showToast(
-        extractApiError(err, "Could not dispatch transfer (check available stock)."),
-        "error"
-      );
-    } finally {
-      setBusyTransferId(null);
-    }
-  }
-
-  async function handleReceiveTransfer(transfer: StockTransferAPI) {
-    setBusyTransferId(transfer.id);
-    try {
-      const { data } = await api.post<StockTransferAPI>(
-        `/inventory/transfers/${transfer.id}/receive/`
-      );
-      showToast(
-        `Received ${data.transfer_number} into ${data.to_branch_code} stock.`
-      );
-      await fetchTransfers();
-    } catch (err) {
-      showToast(extractApiError(err, "Could not receive transfer."), "error");
-    } finally {
-      setBusyTransferId(null);
     }
   }
 
@@ -517,7 +386,7 @@ export default function InventoryPage() {
       )}
 
       {/* Tabs & Actions */}
-      <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="inline-flex rounded-2xl border border-slate-800 bg-slate-900/80 p-1 self-start">
           <button
             type="button"
@@ -530,21 +399,6 @@ export default function InventoryPage() {
           >
             <Boxes className="h-3.5 w-3.5" />
             <span>Warehouse Stock</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTransfersLoading(true);
-              setActiveTab("transfers");
-            }}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition cursor-pointer ${
-              activeTab === "transfers"
-                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                : "text-slate-400 hover:text-slate-100 border border-transparent"
-            }`}
-          >
-            <ArrowLeftRight className="h-3.5 w-3.5" />
-            <span>Stock Transfers</span>
           </button>
           <button
             type="button"
@@ -563,7 +417,7 @@ export default function InventoryPage() {
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void handleManualRefresh()}
@@ -582,34 +436,45 @@ export default function InventoryPage() {
             <>
               <button
                 type="button"
-                disabled={branchStocks.length === 0}
+                disabled={filteredStocks.length === 0}
                 onClick={() =>
                   exportToCsv(
                     "cottonking-warehouse-stock.csv",
                     [
-                      "SKU",
-                      "Barcode",
                       "Product",
                       "Size",
                       "Color",
                       "Pack Size",
-                      "Warehouse",
-                      "Current Qty",
-                      "Low Stock Threshold",
+                      "SKU",
+                      "Base Code",
+                      "TP (৳)",
+                      "MRP (৳)",
+                      "Stock Qty",
+                      "Threshold",
                       "Status",
                     ],
-                    branchStocks.map((row) => [
-                      row.sku,
-                      row.barcode || "",
-                      row.product_name,
-                      row.size,
-                      row.color,
-                      row.pack_size,
-                      `${row.branch_code} - ${row.branch_name}`,
-                      row.quantity,
-                      row.low_stock_threshold,
-                      row.is_low_stock ? "LOW STOCK" : "OK",
-                    ])
+                    filteredStocks.map((row) => {
+                      const fallback = variantLookup.get(row.variant);
+                      const statusLabel =
+                        row.quantity <= 0
+                          ? "Out of Stock"
+                          : row.is_low_stock
+                          ? "Low Stock"
+                          : "In Stock";
+                      return [
+                        row.product_name,
+                        row.size,
+                        row.color,
+                        row.pack_size,
+                        row.sku,
+                        row.base_barcode || fallback?.base_barcode || "",
+                        row.trade_price ?? fallback?.trade_price ?? "",
+                        row.mrp ?? fallback?.mrp ?? "",
+                        row.quantity,
+                        row.low_stock_threshold,
+                        statusLabel,
+                      ];
+                    })
                   )
                 }
                 className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-300 disabled:opacity-50 transition cursor-pointer"
@@ -627,39 +492,101 @@ export default function InventoryPage() {
               </button>
             </>
           )}
-
-          {activeTab === "transfers" && (
-            <button
-              type="button"
-              onClick={openNewTransferModal}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 transition cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>New Stock Transfer</span>
-            </button>
-          )}
         </div>
       </div>
 
-      {/* TAB 1: BRANCH STOCK */}
+      {/* TAB 1: WAREHOUSE STOCK */}
       {activeTab === "stock" && (
         <div className="space-y-4">
-          {/* Filter Bar */}
-          <div className="flex flex-col md:flex-row md:items-center gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4">
+          {/* Compact 4-Card KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-2xl border border-slate-800/90 bg-slate-900/75 px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400 truncate">
+                  Total Variants
+                </p>
+                <p className="mt-1 font-mono text-xl font-bold text-white">
+                  {kpiSummary.totalVariants.toLocaleString("en-IN")}
+                </p>
+              </div>
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-700/80 bg-slate-800/70 text-slate-300">
+                <Layers className="h-5 w-5" />
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-800/90 bg-slate-900/75 px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400 truncate">
+                  Total Units in Warehouse
+                </p>
+                <p className="mt-1 font-mono text-xl font-bold text-emerald-300">
+                  {kpiSummary.totalUnits.toLocaleString("en-IN")}
+                </p>
+              </div>
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
+                <Package className="h-5 w-5" />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setLowStockOnly((prev) => !prev)}
+              title="Click to toggle Low Stock filter"
+              className={`text-left rounded-2xl border px-4 py-3.5 flex items-center justify-between gap-3 transition cursor-pointer ${
+                lowStockOnly
+                  ? "border-amber-400/70 bg-amber-500/20 ring-2 ring-amber-400/25"
+                  : "border-amber-500/30 bg-amber-500/[0.08] hover:border-amber-400/50 hover:bg-amber-500/15"
+              }`}
+            >
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-300 truncate">
+                  Low Stock Alerts
+                </p>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="font-mono text-xl font-bold text-amber-200">
+                    {kpiSummary.lowStockCount.toLocaleString("en-IN")}
+                  </span>
+                  <span className="text-[10px] font-medium text-amber-300/80">
+                    {lowStockOnly ? "Filter active" : "Click to filter"}
+                  </span>
+                </div>
+              </div>
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-500/15 text-amber-300">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+            </button>
+
+            <div className="rounded-2xl border border-slate-800/90 bg-slate-900/75 px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400 truncate">
+                  Est. Stock Value
+                </p>
+                <p className="mt-1 font-mono text-xl font-bold text-white truncate">
+                  {formatBdtWhole(kpiSummary.estimatedValue)}
+                </p>
+              </div>
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
+                <Banknote className="h-5 w-5" />
+              </div>
+            </div>
+          </div>
+
+          {/* Search & Filter Bar */}
+          <div className="flex flex-col md:flex-row md:items-center gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-3.5">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 value={stockSearch}
                 onChange={(e) => setStockSearch(e.target.value)}
-                placeholder="Search stock by product name, SKU, or barcode..."
+                placeholder="Search stock by product name, SKU, base code, size, or color..."
                 className="w-full rounded-xl border border-slate-700/80 bg-slate-950 pl-10 pr-8 py-2.5 text-xs text-white placeholder:text-slate-500 outline-none focus:border-emerald-400"
               />
               {stockSearch && (
                 <button
                   type="button"
                   onClick={() => setStockSearch("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -669,7 +596,7 @@ export default function InventoryPage() {
             <button
               type="button"
               onClick={() => setLowStockOnly((prev) => !prev)}
-              className={`inline-flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
                 lowStockOnly
                   ? "border-amber-500/50 bg-amber-500/20 text-amber-200"
                   : "border-slate-700/80 bg-slate-950 text-slate-300 hover:border-slate-600"
@@ -684,14 +611,14 @@ export default function InventoryPage() {
             </button>
           </div>
 
-          {/* Branch Stock Table */}
+          {/* Warehouse Stock Table */}
           <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 overflow-hidden">
             {stockLoading ? (
               <div className="p-10 flex items-center justify-center gap-2 text-sm text-slate-400">
                 <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
-                <span>Loading branch stock...</span>
+                <span>Loading warehouse stock...</span>
               </div>
-            ) : branchStocks.length === 0 ? (
+            ) : filteredStocks.length === 0 ? (
               <div className="p-12 text-center text-slate-400">
                 <Boxes className="mx-auto h-9 w-9 text-slate-600 mb-2" />
                 <p className="text-sm font-medium text-slate-300">
@@ -703,66 +630,128 @@ export default function InventoryPage() {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      <th className="py-3 px-4">Variant</th>
-                      <th className="py-3 px-4">SKU</th>
-                      <th className="py-3 px-4">Branch</th>
-                      <th className="py-3 px-4 text-right">Current Qty</th>
-                      <th className="py-3 px-4 text-right">Threshold</th>
-                      <th className="py-3 px-4 text-right">Action</th>
+                      <th className="py-3 px-4">Product &amp; Variant</th>
+                      <th className="py-3 px-4 whitespace-nowrap">
+                        SKU / Base Code
+                      </th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">
+                        TP / MRP
+                      </th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">
+                        Stock Qty
+                      </th>
+                      <th className="py-3 px-3 text-center whitespace-nowrap">
+                        Threshold
+                      </th>
+                      <th className="py-3 px-4 whitespace-nowrap">Status</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">
+                        Action
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80 text-sm">
-                    {branchStocks.map((row) => {
+                    {filteredStocks.map((row) => {
+                      const fallback = variantLookup.get(row.variant);
                       const attrs = [row.size, row.color, row.pack_size]
                         .filter(Boolean)
                         .join(" • ");
-                      const qtyStyle =
-                        row.quantity <= 0
-                          ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
-                          : row.is_low_stock
-                          ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                          : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+                      const baseCode =
+                        row.base_barcode || fallback?.base_barcode || "";
+                      const tp =
+                        row.trade_price ??
+                        fallback?.trade_price ??
+                        fallback?.wholesale_price;
+                      const mrp =
+                        row.mrp ?? fallback?.mrp ?? fallback?.retail_price;
+
+                      const isOut = row.quantity <= 0;
+                      const isLow = !isOut && row.is_low_stock;
+
+                      const qtyPillClass = isOut
+                        ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                        : isLow
+                        ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                        : "border-emerald-500/35 bg-emerald-500/15 text-emerald-300";
+
+                      const statusMeta = isOut
+                        ? {
+                            label: "Out of Stock",
+                            cls: "border-rose-500/35 bg-rose-500/15 text-rose-300",
+                          }
+                        : isLow
+                        ? {
+                            label: "Low Stock",
+                            cls: "border-amber-500/35 bg-amber-500/15 text-amber-300",
+                          }
+                        : {
+                            label: "In Stock",
+                            cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+                          };
 
                       return (
                         <tr
                           key={row.id}
                           className="hover:bg-slate-800/40 transition"
                         >
-                          <td className="py-3 px-4">
-                            <p className="font-semibold text-white">
+                          <td className="py-3 px-4 min-w-[200px]">
+                            <p className="font-semibold text-white leading-snug">
                               {row.product_name}
                             </p>
                             {attrs && (
-                              <p className="text-xs text-slate-400 mt-0.5">
+                              <p className="text-[11px] text-slate-400 mt-0.5">
                                 {attrs}
                               </p>
                             )}
                           </td>
-                          <td className="py-3 px-4 font-mono text-xs text-emerald-300">
-                            {row.sku}
+
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <p className="font-mono text-xs font-medium text-emerald-300">
+                              {row.sku}
+                            </p>
+                            {baseCode && (
+                              <p className="font-mono text-[11px] text-slate-500 mt-0.5">
+                                Base: {baseCode}
+                              </p>
+                            )}
                           </td>
-                          <td className="py-3 px-4">
-                            <span className="rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-xs font-medium text-slate-200">
-                              {row.branch_code} — {row.branch_name}
+
+                          <td className="py-3 px-4 text-right whitespace-nowrap font-mono text-xs">
+                            <span className="font-semibold text-emerald-300">
+                              {formatPriceShort(tp)}
+                            </span>
+                            <span className="text-slate-600 mx-1">/</span>
+                            <span className="text-slate-300">
+                              {formatPriceShort(mrp)}
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-right">
+
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
                             <span
-                              className={`inline-flex items-center rounded-lg border px-2.5 py-0.5 font-mono text-xs font-bold ${qtyStyle}`}
+                              className={`inline-flex items-center justify-center min-w-[44px] rounded-full border px-2.5 py-0.5 font-mono text-xs font-bold ${qtyPillClass}`}
                             >
                               {row.quantity}
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-right font-mono text-xs text-slate-400">
+
+                          <td className="py-3 px-3 text-center whitespace-nowrap font-mono text-xs text-slate-400">
                             {row.low_stock_threshold}
                           </td>
-                          <td className="py-3 px-4 text-right">
+
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${statusMeta.cls}`}
+                            >
+                              {statusMeta.label}
+                            </span>
+                          </td>
+
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => openAdjustModalFromRow(row)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-300 px-3 py-1.5 text-xs font-semibold text-slate-200 transition cursor-pointer"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-300 px-3 py-1.5 text-xs font-semibold text-slate-200 whitespace-nowrap shrink-0 transition cursor-pointer"
                             >
-                              <SlidersHorizontal className="h-3 w-3" />
+                              <SlidersHorizontal className="h-3 w-3 shrink-0" />
                               <span>Adjust Stock</span>
                             </button>
                           </td>
@@ -777,174 +766,7 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {/* TAB 2: STOCK TRANSFERS */}
-      {activeTab === "transfers" && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4">
-            <p className="text-xs text-slate-400">
-              Workflow:{" "}
-              <span className="text-amber-300 font-semibold">PENDING</span> →{" "}
-              <span className="text-sky-300 font-semibold">IN_TRANSIT</span>{" "}
-              (deducts source) →{" "}
-              <span className="text-emerald-300 font-semibold">RECEIVED</span>{" "}
-              (credits destination)
-            </p>
-            <select
-              aria-label="Filter transfers by status"
-              value={transferStatusFilter}
-              onChange={(e) => setTransferStatusFilter(e.target.value)}
-              className="rounded-xl border border-slate-700/80 bg-slate-950 px-3.5 py-2 text-xs font-medium text-slate-200 outline-none focus:border-emerald-400"
-            >
-              <option value="">All Statuses</option>
-              <option value="PENDING">Pending</option>
-              <option value="IN_TRANSIT">In Transit</option>
-              <option value="RECEIVED">Received</option>
-              <option value="CANCELLED">Cancelled</option>
-            </select>
-          </div>
-
-          <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 overflow-hidden">
-            {transfersLoading ? (
-              <div className="p-10 flex items-center justify-center gap-2 text-sm text-slate-400">
-                <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
-                <span>Loading transfers...</span>
-              </div>
-            ) : transfers.length === 0 ? (
-              <div className="p-12 text-center text-slate-400">
-                <ArrowLeftRight className="mx-auto h-9 w-9 text-slate-600 mb-2" />
-                <p className="text-sm font-medium text-slate-300">
-                  No stock transfers found
-                </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Create a transfer to move stock between Central Warehouse and
-                  outlets.
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      <th className="py-3 px-4">Transfer #</th>
-                      <th className="py-3 px-4">Route</th>
-                      <th className="py-3 px-4">Items</th>
-                      <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-4">Date</th>
-                      <th className="py-3 px-4 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/80 text-sm">
-                    {transfers.map((trf) => {
-                      const totalUnits = trf.items.reduce(
-                        (acc, it) => acc + it.quantity,
-                        0
-                      );
-                      const isBusy = busyTransferId === trf.id;
-
-                      return (
-                        <tr
-                          key={trf.id}
-                          className="hover:bg-slate-800/40 transition"
-                        >
-                          <td className="py-3.5 px-4">
-                            <p className="font-mono text-xs font-bold text-white">
-                              {trf.transfer_number}
-                            </p>
-                            {trf.notes && (
-                              <p className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[200px]">
-                                {trf.notes}
-                              </p>
-                            )}
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <div className="inline-flex items-center gap-2 text-xs font-medium text-slate-200">
-                              <span className="rounded bg-slate-800 px-2 py-0.5 font-mono">
-                                {trf.from_branch_code}
-                              </span>
-                              <ArrowRight className="h-3.5 w-3.5 text-emerald-400" />
-                              <span className="rounded bg-slate-800 px-2 py-0.5 font-mono">
-                                {trf.to_branch_code}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="py-3.5 px-4 text-xs text-slate-300">
-                            <p className="font-semibold text-white">
-                              {trf.items.length} SKU
-                              {trf.items.length !== 1 ? "s" : ""} ({totalUnits}{" "}
-                              units)
-                            </p>
-                            <p className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[240px]">
-                              {trf.items
-                                .map((it) => `${it.sku} ×${it.quantity}`)
-                                .join(", ")}
-                            </p>
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <span
-                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                                TRANSFER_STATUS_STYLES[trf.status]
-                              }`}
-                            >
-                              {trf.status}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4 text-xs text-slate-400 whitespace-nowrap">
-                            {new Date(trf.created_at).toLocaleString("en-GB", {
-                              day: "2-digit",
-                              month: "short",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </td>
-                          <td className="py-3.5 px-4 text-right">
-                            {trf.status === "PENDING" && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleDispatchTransfer(trf)}
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition disabled:opacity-60 cursor-pointer"
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Truck className="h-3.5 w-3.5" />
-                                )}
-                                <span>Dispatch</span>
-                              </button>
-                            )}
-                            {trf.status === "IN_TRANSIT" && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleReceiveTransfer(trf)}
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition disabled:opacity-60 cursor-pointer"
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <PackageCheck className="h-3.5 w-3.5" />
-                                )}
-                                <span>Receive Stock</span>
-                              </button>
-                            )}
-                            {trf.status === "RECEIVED" && (
-                              <span className="text-xs text-slate-500">
-                                Received by {trf.received_by_username || "staff"}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: MOVEMENT LEDGER */}
+      {/* TAB 2: MOVEMENT LEDGER */}
       {activeTab === "movements" && (
         <div className="space-y-4">
           <div className="flex flex-col md:flex-row gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4">
@@ -992,12 +814,15 @@ export default function InventoryPage() {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      <th className="py-3 px-4">Timestamp</th>
-                      <th className="py-3 px-4">Branch</th>
-                      <th className="py-3 px-4">Variant</th>
-                      <th className="py-3 px-4">Type</th>
-                      <th className="py-3 px-4 text-right">Qty Change</th>
-                      <th className="py-3 px-4 text-right">Balance After</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Timestamp</th>
+                      <th className="py-3 px-4">Product &amp; Variant</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Type</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">
+                        Qty Change
+                      </th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">
+                        Balance After
+                      </th>
                       <th className="py-3 px-4">Reference &amp; Notes</th>
                     </tr>
                   </thead>
@@ -1015,9 +840,6 @@ export default function InventoryPage() {
                             minute: "2-digit",
                           })}
                         </td>
-                        <td className="py-3 px-4 font-mono text-slate-200">
-                          {mov.branch_code}
-                        </td>
                         <td className="py-3 px-4">
                           <p className="font-semibold text-white">
                             {mov.product_name}
@@ -1026,9 +848,9 @@ export default function InventoryPage() {
                             {mov.sku}
                           </p>
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 whitespace-nowrap">
                           <span
-                            className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                            className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${
                               MOVEMENT_BADGE_STYLES[mov.movement_type]
                             }`}
                           >
@@ -1036,7 +858,7 @@ export default function InventoryPage() {
                           </span>
                         </td>
                         <td
-                          className={`py-3 px-4 text-right font-mono font-bold ${
+                          className={`py-3 px-4 text-right font-mono font-bold whitespace-nowrap ${
                             mov.quantity_change > 0
                               ? "text-emerald-400"
                               : "text-rose-400"
@@ -1046,7 +868,7 @@ export default function InventoryPage() {
                             ? `+${mov.quantity_change}`
                             : mov.quantity_change}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono font-semibold text-slate-200">
+                        <td className="py-3 px-4 text-right font-mono font-semibold text-slate-200 whitespace-nowrap">
                           {mov.balance_after}
                         </td>
                         <td className="py-3 px-4">
@@ -1204,179 +1026,6 @@ export default function InventoryPage() {
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   )}
                   <span>Confirm Adjustment</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: NEW STOCK TRANSFER */}
-      {transferModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-bold text-white">
-                  New Stock Transfer
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Create a PENDING transfer from warehouse or branch to another
-                  location
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setTransferModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {trfError && (
-              <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-                <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
-                <span>{trfError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleCreateTransfer} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    From Branch (Source) *
-                  </label>
-                  <select
-                    required
-                    value={trfFromBranch}
-                    onChange={(e) => setTrfFromBranch(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
-                  >
-                    <option value="">Select source</option>
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.code} — {b.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    To Branch (Destination) *
-                  </label>
-                  <select
-                    required
-                    value={trfToBranch}
-                    onChange={(e) => setTrfToBranch(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
-                  >
-                    <option value="">Select destination</option>
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.code} — {b.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Transfer Items */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-                    Transfer Line Items
-                  </label>
-                  <button
-                    type="button"
-                    onClick={addTransferRow}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-emerald-300 hover:bg-slate-700 cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Add Item</span>
-                  </button>
-                </div>
-
-                {trfItems.map((row) => (
-                  <div
-                    key={row.id}
-                    className="grid grid-cols-12 gap-2 items-center"
-                  >
-                    <div className="col-span-8">
-                      <select
-                        required
-                        value={row.variant}
-                        onChange={(e) =>
-                          updateTransferRow(row.id, { variant: e.target.value })
-                        }
-                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
-                      >
-                        <option value="">Select variant...</option>
-                        {allVariants.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.sku} — {v.product_name}
-                            {v.size ? ` [${v.size}]` : ""}
-                            {v.color ? ` ${v.color}` : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="col-span-3">
-                      <input
-                        type="number"
-                        min="1"
-                        required
-                        value={row.quantity}
-                        onChange={(e) =>
-                          updateTransferRow(row.id, { quantity: e.target.value })
-                        }
-                        placeholder="Qty"
-                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
-                      />
-                    </div>
-                    <div className="col-span-1 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => removeTransferRow(row.id)}
-                        disabled={trfItems.length === 1}
-                        className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/10 hover:text-rose-400 disabled:opacity-30 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Notes (optional)
-                </label>
-                <input
-                  type="text"
-                  value={trfNotes}
-                  onChange={(e) => setTrfNotes(e.target.value)}
-                  placeholder="Weekly outlet replenishment"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white outline-none focus:border-emerald-400"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setTransferModalOpen(false)}
-                  className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={trfSaving}
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-60 cursor-pointer"
-                >
-                  {trfSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  <span>Create Transfer</span>
                 </button>
               </div>
             </form>

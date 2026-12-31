@@ -49,7 +49,8 @@ interface AuthState {
 
   setHasHydrated: (hydrated: boolean) => void;
   setSelectedBranch: (branch: BranchSummary | null) => void;
-  login: (username: string, password: string) => Promise<void>;
+  login: (identifier: string, password: string) => Promise<LoginResponse>;
+  switchOperatorByPin: (posPin: string) => Promise<LoginResponse>;
   logout: () => void;
   fetchMe: () => Promise<MeResponse | null>;
   fetchBranches: () => Promise<Branch[]>;
@@ -77,33 +78,47 @@ export const useAuthStore = create<AuthState>()(
         }
       },
 
-      login: async (username: string, password: string) => {
+      login: async (identifier: string, password: string) => {
         set({ isLoading: true });
         try {
           const { data } = await api.post<LoginResponse>("/auth/login/", {
-            username,
+            identifier,
             password,
           });
           setStoredTokens(data.access, data.refresh);
 
-          const isAdmin = canSwitchBranch(data.user, data.staff_profile);
-          const initialBranch = isAdmin
-            ? data.staff_profile.branch
-            : data.staff_profile.branch;
-
           set({
             user: data.user,
             staffProfile: data.staff_profile,
-            selectedBranch: initialBranch,
+            selectedBranch: data.staff_profile.branch,
             accessToken: data.access,
             refreshToken: data.refresh,
             isAuthenticated: true,
             isLoading: false,
           });
+          return data;
         } catch (error) {
           set({ isLoading: false });
           throw error;
         }
+      },
+
+      switchOperatorByPin: async (posPin: string) => {
+        const { data } = await api.post<LoginResponse>(
+          "/core/auth/pin-switch/",
+          { pos_pin: posPin }
+        );
+        setStoredTokens(data.access, data.refresh);
+
+        set((prev) => ({
+          user: data.user,
+          staffProfile: data.staff_profile,
+          selectedBranch: data.staff_profile.branch ?? prev.selectedBranch,
+          accessToken: data.access,
+          refreshToken: data.refresh,
+          isAuthenticated: true,
+        }));
+        return data;
       },
 
       logout: () => {
@@ -122,7 +137,7 @@ export const useAuthStore = create<AuthState>()(
 
       fetchMe: async () => {
         try {
-          const { data } = await api.get<MeResponse>("/auth/me/");
+          const { data } = await api.get<MeResponse>("/core/me/");
           const currentSelected = get().selectedBranch;
           const isAdmin = canSwitchBranch(data.user, data.staff_profile);
 

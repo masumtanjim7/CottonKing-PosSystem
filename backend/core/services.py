@@ -1,6 +1,71 @@
 from __future__ import annotations
 
-from .models import ActivityLog, Notification
+import re
+import secrets
+
+from django.contrib.auth import get_user_model
+
+from .models import ActivityLog, Notification, StaffProfile
+
+User = get_user_model()
+
+
+def generate_temp_password() -> str:
+    """Generate a clean temporary password like CK@4829."""
+    return f"CK@{secrets.randbelow(9000) + 1000}"
+
+
+def get_staff_full_name(user) -> str:
+    if user is None:
+        return "System"
+    full = f"{user.first_name} {user.last_name}".strip()
+    return full or user.username
+
+
+def _normalize_phone_digits(raw: str) -> str:
+    return re.sub(r"[^\d+]", "", (raw or "").strip())
+
+
+def find_user_by_identifier(identifier: str):
+    """Look up a Django User by case-insensitive username OR StaffProfile.phone."""
+    ident = (identifier or "").strip()
+    if not ident:
+        return None
+
+    user = User.objects.filter(username__iexact=ident).first()
+    if user is not None:
+        return user
+
+    profile = (
+        StaffProfile.objects.select_related("user")
+        .filter(phone__iexact=ident)
+        .first()
+    )
+    if profile is not None:
+        return profile.user
+
+    # Fallback normalized BD phone match (e.g., 017... vs +88017... or spaced numbers)
+    norm = _normalize_phone_digits(ident)
+    if norm and len(re.sub(r"\D", "", norm)) >= 8:
+        candidates = {norm}
+        digits_only = re.sub(r"\D", "", norm)
+        candidates.add(digits_only)
+        if digits_only.startswith("880") and len(digits_only) == 13:
+            candidates.add("0" + digits_only[3:])
+            candidates.add("+" + digits_only)
+        elif digits_only.startswith("0") and len(digits_only) == 11:
+            candidates.add("880" + digits_only[1:])
+            candidates.add("+880" + digits_only[1:])
+
+        profile = (
+            StaffProfile.objects.select_related("user")
+            .filter(phone__in=candidates)
+            .first()
+        )
+        if profile is not None:
+            return profile.user
+
+    return None
 
 
 def create_notification(

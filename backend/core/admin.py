@@ -28,10 +28,13 @@ class StaffProfileAdmin(admin.ModelAdmin):
         "role",
         "branch",
         "phone",
+        "must_change_password",
+        "failed_login_attempts",
+        "locked_until",
         "is_active",
         "created_at",
     )
-    list_filter = ("role", "branch", "is_active")
+    list_filter = ("role", "branch", "is_active", "must_change_password")
     search_fields = (
         "user__username",
         "user__first_name",

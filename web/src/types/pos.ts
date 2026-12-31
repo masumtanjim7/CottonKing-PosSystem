@@ -39,6 +39,8 @@ export interface StaffProfile {
   branch: BranchSummary | null;
   phone: string;
   employee_code: string | null;
+  must_change_password?: boolean;
+  has_pos_pin?: boolean;
   is_active: boolean;
 }
 
@@ -47,6 +49,11 @@ export interface LoginResponse {
   refresh: string;
   user: UserSummary;
   staff_profile: StaffProfile;
+  must_change_password?: boolean;
+  role?: StaffRole;
+  staff_id?: string;
+  full_name?: string;
+  phone?: string;
 }
 
 export interface MeResponse {
@@ -54,6 +61,10 @@ export interface MeResponse {
   role: StaffRole;
   branch: BranchSummary | null;
   staff_profile: StaffProfile;
+  must_change_password?: boolean;
+  staff_id?: string;
+  full_name?: string;
+  phone?: string;
 }
 
 export interface PaginatedResponse<T> {
@@ -163,10 +174,14 @@ export interface BranchStockAPI {
   variant: string;
   sku: string;
   barcode: string | null;
+  base_barcode?: string;
   product_name: string;
   size: string;
   color: string;
   pack_size: string;
+  cost_price?: string;
+  trade_price?: string;
+  mrp?: string;
   quantity: number;
   low_stock_threshold: number;
   is_low_stock: boolean;
@@ -918,15 +933,28 @@ export interface ExpenseAPI {
 export interface StaffMemberAPI {
   id: string;
   user: UserSummary;
+  full_name?: string;
   role: StaffRole;
   branch: string | null;
   branch_detail: BranchSummary | null;
   phone: string;
   employee_code: string | null;
   has_pos_pin: boolean;
+  must_change_password?: boolean;
+  failed_login_attempts?: number;
+  locked_until?: string | null;
+  temp_password?: string | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface StaffResetPasswordResponse {
+  username: string;
+  phone: string;
+  full_name: string;
+  role: StaffRole;
+  temp_password: string;
 }
 
 export type AttendanceStatus =
@@ -993,7 +1021,8 @@ export type NotificationType =
   | "OUT_OF_STOCK"
   | "NEW_ORDER"
   | "RETURN_PENDING"
-  | "DELIVERY_UPDATE";
+  | "DELIVERY_UPDATE"
+  | "PASSWORD_RESET_REQUEST";
 
 export interface NotificationAPI {
   id: string;
@@ -1014,6 +1043,7 @@ export interface NotificationListResponse extends PaginatedResponse<Notification
 }
 
 export type ActivityLogCategory =
+  | "AUTH"
   | "ORDER"
   | "SALE_CHALAN"
   | "DELIVERY"

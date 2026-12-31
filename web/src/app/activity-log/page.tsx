@@ -25,6 +25,7 @@ type CategoryFilter = "ALL" | ActivityLogCategory;
 
 const CATEGORY_OPTIONS: Array<{ id: CategoryFilter; label: string }> = [
   { id: "ALL", label: "All Events" },
+  { id: "AUTH", label: "Auth & Security" },
   { id: "ORDER", label: "Orders" },
   { id: "SALE_CHALAN", label: "Sales / Chalans" },
   { id: "DELIVERY", label: "Delivery" },
@@ -37,6 +38,7 @@ const CATEGORY_OPTIONS: Array<{ id: CategoryFilter; label: string }> = [
 ];
 
 const CATEGORY_BADGE: Record<ActivityLogCategory, string> = {
+  AUTH: "bg-purple-500/15 text-purple-300 border-purple-500/30",
   ORDER: "bg-amber-500/15 text-amber-300 border-amber-500/30",
   SALE_CHALAN: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
   DELIVERY: "bg-sky-500/15 text-sky-300 border-sky-500/30",
@@ -49,6 +51,7 @@ const CATEGORY_BADGE: Record<ActivityLogCategory, string> = {
 };
 
 const CATEGORY_LABEL: Record<ActivityLogCategory, string> = {
+  AUTH: "Auth & Security",
   ORDER: "Order",
   SALE_CHALAN: "Sale / Chalan",
   DELIVERY: "Delivery",

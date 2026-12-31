@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  FormEvent,
   ReactNode,
   useCallback,
   useEffect,
@@ -12,18 +13,24 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowLeftRight,
   Bell,
   BookOpen,
   CheckCheck,
+  CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Delete,
   FileCheck2,
   History,
+  KeyRound,
   LayoutDashboard,
   Loader2,
+  Lock,
   LogOut,
   Menu,
   Package,
@@ -31,9 +38,11 @@ import {
   RotateCcw,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   ShoppingBag,
   ShoppingCart,
   Truck,
+  UserCheck,
   UserCog,
   Users,
   Warehouse,
@@ -42,7 +51,7 @@ import {
   X,
 } from "lucide-react";
 
-import api from "@/lib/api";
+import api, { extractApiError } from "@/lib/api";
 import {
   canAccessRoute,
   getDefaultRouteForRole,
@@ -120,6 +129,11 @@ const NOTIFICATION_TYPE_STYLE: Record<
     color: "text-sky-300",
     bg: "bg-sky-500/15 border-sky-500/30",
   },
+  PASSWORD_RESET_REQUEST: {
+    icon: KeyRound,
+    color: "text-purple-300",
+    bg: "bg-purple-500/15 border-purple-500/30",
+  },
 };
 
 function subscribeOnlineStatus(callback: () => void) {
@@ -168,6 +182,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
   const selectedBranch = useAuthStore((s) => s.selectedBranch);
   const fetchMe = useAuthStore((s) => s.fetchMe);
   const fetchBranches = useAuthStore((s) => s.fetchBranches);
+  const switchOperatorByPin = useAuthStore((s) => s.switchOperatorByPin);
   const logout = useAuthStore((s) => s.logout);
 
   const [collapsed, setCollapsed] = useState(false);
@@ -182,6 +197,33 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
 
+  // Top-bar Profile Menu & Security Modals
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Switch Operator (PIN) Modal
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinValue, setPinValue] = useState("");
+  const [pinSubmitting, setPinSubmitting] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+
+  // Change Password / POS PIN Modal (Self-Service)
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [pwdCurrent, setPwdCurrent] = useState("");
+  const [pwdNew, setPwdNew] = useState("");
+  const [pwdConfirm, setPwdConfirm] = useState("");
+  const [pwdPosPin, setPwdPosPin] = useState("");
+  const [pwdSaving, setPwdSaving] = useState(false);
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [shellToast, setShellToast] = useState<string | null>(null);
+
+  // Forced First-Time Password Change Gate
+  const [forcedNewPwd, setForcedNewPwd] = useState("");
+  const [forcedConfirmPwd, setForcedConfirmPwd] = useState("");
+  const [forcedPosPin, setForcedPosPin] = useState("");
+  const [forcedSaving, setForcedSaving] = useState(false);
+  const [forcedError, setForcedError] = useState<string | null>(null);
+
   const isOnline = useSyncExternalStore(
     subscribeOnlineStatus,
     getOnlineSnapshot,
@@ -195,6 +237,11 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
   );
   const canViewReturns = canAccessRoute("/returns", user, staffProfile);
 
+  const showShellToast = useCallback((msg: string) => {
+    setShellToast(msg);
+    window.setTimeout(() => setShellToast(null), 3500);
+  }, []);
+
   useEffect(() => {
     if (!hasHydrated) return;
     if (!isAuthenticated || !accessToken) {
@@ -205,19 +252,30 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
     void fetchBranches();
   }, [hasHydrated, isAuthenticated, accessToken, fetchMe, fetchBranches, router]);
 
-  // Close notification dropdown on outside click or Escape
+  // Close dropdowns on outside click or Escape
   useEffect(() => {
-    if (!notifDropdownOpen) return;
+    if (!notifDropdownOpen && !profileMenuOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (
+        notifDropdownOpen &&
         notifContainerRef.current &&
         !notifContainerRef.current.contains(e.target as Node)
       ) {
         setNotifDropdownOpen(false);
       }
+      if (
+        profileMenuOpen &&
+        profileMenuRef.current &&
+        !profileMenuRef.current.contains(e.target as Node)
+      ) {
+        setProfileMenuOpen(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setNotifDropdownOpen(false);
+      if (e.key === "Escape") {
+        setNotifDropdownOpen(false);
+        setProfileMenuOpen(false);
+      }
     };
     document.addEventListener("mousedown", handleClickOutside);
     document.addEventListener("keydown", handleKeyDown);
@@ -225,7 +283,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [notifDropdownOpen]);
+  }, [notifDropdownOpen, profileMenuOpen]);
 
   // Poll live active pending field orders every 30s
   useEffect(() => {
@@ -323,7 +381,9 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
       setUnreadNotificationsCount(
         typeof data.unread_count === "number" ? data.unread_count : 0
       );
-      setRecentNotifications(Array.isArray(data.results) ? data.results.slice(0, 6) : []);
+      setRecentNotifications(
+        Array.isArray(data.results) ? data.results.slice(0, 6) : []
+      );
     } catch {
       // ignore transient errors
     }
@@ -400,12 +460,126 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
     }
   }
 
+  async function handleForcedPasswordSubmit(e: FormEvent) {
+    e.preventDefault();
+    setForcedError(null);
+
+    if (forcedNewPwd.length < 6) {
+      setForcedError("New password must be at least 6 characters.");
+      return;
+    }
+    if (forcedNewPwd !== forcedConfirmPwd) {
+      setForcedError("Passwords do not match.");
+      return;
+    }
+    if (forcedPosPin.trim() && !/^\d{4,6}$/.test(forcedPosPin.trim())) {
+      setForcedError("POS PIN must be 4 to 6 numeric digits.");
+      return;
+    }
+
+    setForcedSaving(true);
+    try {
+      await api.post("/core/auth/change-password/", {
+        new_password: forcedNewPwd,
+        ...(forcedPosPin.trim() ? { pos_pin: forcedPosPin.trim() } : {}),
+      });
+      await fetchMe();
+      setForcedNewPwd("");
+      setForcedConfirmPwd("");
+      setForcedPosPin("");
+      showShellToast("Your new password has been set. Welcome to CottonKing!");
+    } catch (err) {
+      setForcedError(
+        extractApiError(err, "Could not update password. Please try again.")
+      );
+    } finally {
+      setForcedSaving(false);
+    }
+  }
+
+  async function handleChangePasswordSubmit(e: FormEvent) {
+    e.preventDefault();
+    setPwdError(null);
+
+    if (!pwdCurrent) {
+      setPwdError("Current password is required.");
+      return;
+    }
+    if (pwdNew.length < 6) {
+      setPwdError("New password must be at least 6 characters.");
+      return;
+    }
+    if (pwdNew !== pwdConfirm) {
+      setPwdError("New password and confirmation do not match.");
+      return;
+    }
+    if (pwdPosPin.trim() && !/^\d{4,6}$/.test(pwdPosPin.trim())) {
+      setPwdError("POS PIN must be 4 to 6 numeric digits.");
+      return;
+    }
+
+    setPwdSaving(true);
+    try {
+      await api.post("/core/auth/change-password/", {
+        current_password: pwdCurrent,
+        new_password: pwdNew,
+        ...(pwdPosPin.trim() ? { pos_pin: pwdPosPin.trim() } : {}),
+      });
+      await fetchMe();
+      setPwdModalOpen(false);
+      setPwdCurrent("");
+      setPwdNew("");
+      setPwdConfirm("");
+      setPwdPosPin("");
+      showShellToast("Password and security settings updated.");
+    } catch (err) {
+      setPwdError(
+        extractApiError(err, "Could not update password. Check your current password.")
+      );
+    } finally {
+      setPwdSaving(false);
+    }
+  }
+
+  async function handlePinSwitchSubmit(e: FormEvent) {
+    e.preventDefault();
+    setPinError(null);
+    const trimmed = pinValue.trim();
+    if (!/^\d{4,6}$/.test(trimmed)) {
+      setPinError("Enter a valid 4 to 6 digit numeric PIN.");
+      return;
+    }
+
+    setPinSubmitting(true);
+    try {
+      const switched = await switchOperatorByPin(trimmed);
+      setPinModalOpen(false);
+      setPinValue("");
+      showShellToast(
+        `Switched operator to ${switched.full_name || switched.user.username} (${switched.staff_profile.role}).`
+      );
+      const targetRoute = getDefaultRouteForRole(
+        switched.user,
+        switched.staff_profile
+      );
+      router.replace(targetRoute);
+    } catch (err) {
+      setPinError(
+        extractApiError(err, "Invalid POS PIN or inactive staff account.")
+      );
+    } finally {
+      setPinSubmitting(false);
+    }
+  }
+
   function handleLogout() {
+    setProfileMenuOpen(false);
     logout();
     router.replace("/login");
   }
 
   const superAdmin = isSuperAdmin(user, staffProfile);
+  const mustChangePassword = Boolean(staffProfile?.must_change_password);
   const displayName =
     user && (user.first_name || user.last_name)
       ? `${user.first_name} ${user.last_name}`.trim()
@@ -436,6 +610,17 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
 
   return (
     <div className="min-h-screen bg-[#0b1120] text-slate-100 flex">
+      {/* Shell Toast */}
+      {shellToast && (
+        <div
+          role="status"
+          className="fixed top-20 right-5 z-[70] flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/95 px-4 py-3 text-xs font-medium text-emerald-100 shadow-2xl backdrop-blur-xl"
+        >
+          <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+          <span>{shellToast}</span>
+        </div>
+      )}
+
       {/* Mobile Sidebar Backdrop */}
       {mobileOpen && (
         <div
@@ -608,7 +793,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
 
           <div className="flex items-center gap-2 sm:gap-3">
             {/* Static Single-Warehouse Badge */}
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5">
+            <div className="hidden sm:flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5">
               <Warehouse className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
               <span className="text-xs font-semibold text-emerald-200 truncate max-w-[140px] sm:max-w-[220px]">
                 {warehouseLabel}
@@ -623,6 +808,7 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
                   onClick={() => {
                     const next = !notifDropdownOpen;
                     setNotifDropdownOpen(next);
+                    setProfileMenuOpen(false);
                     if (next) void refreshNotifications();
                   }}
                   aria-label="Notifications"
@@ -747,30 +933,92 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
               )}
             </div>
 
-            {/* User & Role Badge */}
-            <div className="hidden sm:flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-1.5">
-              <div className="flex flex-col text-right leading-tight">
-                <span className="text-xs font-semibold text-white max-w-[120px] truncate">
-                  {displayName}
-                </span>
-              </div>
-              <span
-                className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${ROLE_BADGE_STYLES[role]}`}
+            {/* Interactive User Profile Dropdown Menu */}
+            <div className="relative" ref={profileMenuRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMenuOpen((prev) => !prev);
+                  setNotifDropdownOpen(false);
+                }}
+                aria-expanded={profileMenuOpen}
+                className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/80 hover:border-emerald-500/40 px-3 py-1.5 transition cursor-pointer"
               >
-                {role}
-              </span>
-            </div>
+                <div className="flex flex-col text-right leading-tight">
+                  <span className="text-xs font-semibold text-white max-w-[110px] sm:max-w-[130px] truncate">
+                    {displayName}
+                  </span>
+                </div>
+                <span
+                  className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${ROLE_BADGE_STYLES[role]}`}
+                >
+                  {role}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                    profileMenuOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
 
-            {/* Top Bar Logout Button */}
-            <button
-              type="button"
-              onClick={handleLogout}
-              title="Logout"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300 transition cursor-pointer"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">Logout</span>
-            </button>
+              {profileMenuOpen && (
+                <div className="absolute right-0 mt-2 w-64 rounded-2xl border border-slate-800 bg-[#0f172a] shadow-2xl shadow-black/70 overflow-hidden z-50">
+                  <div className="border-b border-slate-800 px-4 py-3 bg-slate-950/50">
+                    <p className="text-xs font-bold text-white truncate">
+                      {displayName}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-400 truncate">
+                      @{user?.username}
+                      {staffProfile?.phone ? ` • ${staffProfile.phone}` : ""}
+                    </p>
+                  </div>
+
+                  <div className="p-1.5 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setPinValue("");
+                        setPinError(null);
+                        setPinModalOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 hover:bg-emerald-500/15 hover:text-emerald-300 transition cursor-pointer"
+                    >
+                      <UserCheck className="h-4 w-4 text-emerald-400 shrink-0" />
+                      <span>Switch Operator (PIN)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setPwdCurrent("");
+                        setPwdNew("");
+                        setPwdConfirm("");
+                        setPwdPosPin("");
+                        setPwdError(null);
+                        setPwdModalOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition cursor-pointer"
+                    >
+                      <KeyRound className="h-4 w-4 text-sky-400 shrink-0" />
+                      <span>Change Password / POS PIN</span>
+                    </button>
+
+                    <div className="my-1 border-t border-slate-800" />
+
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/15 transition cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4 shrink-0" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -802,6 +1050,315 @@ export default function AppShell({ children, title, subtitle }: AppShellProps) {
           )}
         </main>
       </div>
+
+      {/* NON-DISMISSIBLE FORCED FIRST-TIME PASSWORD CHANGE GATE */}
+      {mustChangePassword && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-4 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-2xl border border-emerald-500/40 bg-[#0f172a] p-6 shadow-2xl">
+            <div className="mb-4 flex items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-emerald-500/35 bg-emerald-500/15">
+                <ShieldCheck className="h-6 w-6 text-emerald-400" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  Set Your New Password
+                </h2>
+                <p className="text-xs text-slate-400">
+                  For your security, please replace your temporary password
+                  before accessing CottonKing.
+                </p>
+              </div>
+            </div>
+
+            {forcedError && (
+              <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{forcedError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleForcedPasswordSubmit} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  New Password * (min 6 characters)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  autoFocus
+                  value={forcedNewPwd}
+                  onChange={(e) => setForcedNewPwd(e.target.value)}
+                  placeholder="Choose a strong personal password"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Confirm New Password *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={forcedConfirmPwd}
+                  onChange={(e) => setForcedConfirmPwd(e.target.value)}
+                  placeholder="Re-enter your new password"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Quick POS PIN (optional, 4–6 digits)
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={forcedPosPin}
+                  onChange={(e) =>
+                    setForcedPosPin(e.target.value.replace(/\D/g, ""))
+                  }
+                  placeholder="e.g. 4821"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 font-mono text-sm text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="text-xs font-medium text-slate-400 hover:text-rose-300 transition cursor-pointer"
+                >
+                  Sign Out
+                </button>
+                <button
+                  type="submit"
+                  disabled={forcedSaving}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-5 py-2.5 text-xs font-bold text-slate-950 transition disabled:opacity-60 cursor-pointer"
+                >
+                  {forcedSaving && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  <span>Save Password &amp; Continue</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* QUICK POS PIN SWITCH MODAL */}
+      {pinModalOpen && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-xs rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <UserCheck className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-sm font-bold text-white">
+                  Switch Operator (PIN)
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => !pinSubmitting && setPinModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {pinError && (
+              <div className="mb-3 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                <AlertCircle className="h-3.5 w-3.5 text-rose-400 shrink-0 mt-0.5" />
+                <span>{pinError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handlePinSwitchSubmit} className="space-y-3">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                autoFocus
+                value={pinValue}
+                onChange={(e) =>
+                  setPinValue(e.target.value.replace(/\D/g, "").slice(0, 6))
+                }
+                placeholder="Enter 4–6 digit PIN"
+                className="w-full rounded-xl border border-emerald-500/40 bg-slate-950 px-3 py-3 text-center font-mono text-xl font-bold tracking-[0.35em] text-emerald-300 placeholder:text-xs placeholder:tracking-normal placeholder:font-normal placeholder:text-slate-500 outline-none focus:border-emerald-400"
+              />
+
+              {/* Compact Numeric Keypad */}
+              <div className="grid grid-cols-3 gap-2">
+                {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((digit) => (
+                  <button
+                    key={digit}
+                    type="button"
+                    onClick={() =>
+                      setPinValue((prev) =>
+                        prev.length < 6 ? prev + digit : prev
+                      )
+                    }
+                    className="rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 py-2.5 font-mono text-sm font-bold text-white transition cursor-pointer"
+                  >
+                    {digit}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setPinValue("")}
+                  className="rounded-xl border border-slate-800 bg-slate-950 hover:bg-slate-800 py-2.5 text-[11px] font-semibold text-slate-400 hover:text-white transition cursor-pointer"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPinValue((prev) => (prev.length < 6 ? prev + "0" : prev))
+                  }
+                  className="rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 py-2.5 font-mono text-sm font-bold text-white transition cursor-pointer"
+                >
+                  0
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPinValue((prev) => prev.slice(0, -1))}
+                  aria-label="Backspace"
+                  className="flex items-center justify-center rounded-xl border border-slate-800 bg-slate-950 hover:bg-slate-800 py-2.5 text-slate-300 hover:text-white transition cursor-pointer"
+                >
+                  <Delete className="h-4 w-4" />
+                </button>
+              </div>
+
+              <button
+                type="submit"
+                disabled={pinSubmitting || pinValue.length < 4}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 py-2.5 text-xs font-bold text-slate-950 transition disabled:opacity-50 cursor-pointer"
+              >
+                {pinSubmitting && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                <span>Switch Operator</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* SELF-SERVICE CHANGE PASSWORD / POS PIN MODAL */}
+      {pwdModalOpen && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0f172a] p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-base font-bold text-white">
+                  Change Password / POS PIN
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => !pwdSaving && setPwdModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {pwdError && (
+              <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{pwdError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleChangePasswordSubmit} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Current Password *
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={pwdCurrent}
+                  onChange={(e) => setPwdCurrent(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  New Password * (min 6 chars)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={pwdNew}
+                  onChange={(e) => setPwdNew(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Confirm New Password *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={pwdConfirm}
+                  onChange={(e) => setPwdConfirm(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Update Quick POS PIN (optional, 4–6 digits)
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pwdPosPin}
+                  onChange={(e) =>
+                    setPwdPosPin(e.target.value.replace(/\D/g, "").slice(0, 6))
+                  }
+                  placeholder="Leave blank to keep existing PIN"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={pwdSaving}
+                  onClick={() => setPwdModalOpen(false)}
+                  className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pwdSaving}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-60 cursor-pointer"
+                >
+                  {pwdSaving && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  <span>Update Security</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

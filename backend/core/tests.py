@@ -360,3 +360,165 @@ class CoreAPITest(TestCase):
         self.assertEqual(act_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(act_resp.data["count"], 1)
         self.assertEqual(act_resp.data["results"][0]["reference_number"], "CH-20261231-0001")
+
+    def test_auth_phone_login_lockout_lifecycle_forgot_password_and_pin_switch(self):
+        # 1. SuperAdmin creates a staff member with auto_generate_password=True
+        self._authenticate("admin")
+        create_resp = self.client.post(
+            "/api/v1/core/staff/",
+            {
+                "username": "sales_rahim",
+                "auto_generate_password": True,
+                "first_name": "Rahim",
+                "last_name": "Uddin",
+                "role": "CASHIER",
+                "phone": "01711223344",
+                "pos_pin": "2580",
+            },
+            format="json",
+        )
+        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
+        staff_id = create_resp.data["id"]
+        temp_pw = create_resp.data["temp_password"]
+        self.assertIsNotNone(temp_pw)
+        self.assertTrue(temp_pw.startswith("CK@"))
+        self.assertTrue(create_resp.data["must_change_password"])
+
+        # 2. Login by phone number (normalized +88 prefix works too!)
+        self.client.credentials()
+        phone_login = self.client.post(
+            "/api/v1/auth/login/",
+            {"identifier": "+8801711223344", "password": temp_pw},
+            format="json",
+        )
+        self.assertEqual(phone_login.status_code, status.HTTP_200_OK)
+        self.assertTrue(phone_login.data["must_change_password"])
+        self.assertEqual(phone_login.data["role"], "CASHIER")
+        self.assertEqual(phone_login.data["staff_id"], staff_id)
+        self.assertEqual(phone_login.data["full_name"], "Rahim Uddin")
+        self.assertEqual(phone_login.data["phone"], "01711223344")
+
+        rahim_access = phone_login.data["access"]
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {rahim_access}")
+
+        # 3. GET /api/v1/core/me/ returns full profile fields
+        core_me = self.client.get("/api/v1/core/me/")
+        self.assertEqual(core_me.status_code, status.HTTP_200_OK)
+        self.assertTrue(core_me.data["must_change_password"])
+        self.assertEqual(core_me.data["full_name"], "Rahim Uddin")
+
+        # 4. First-time forced password change clears must_change_password & updates POS PIN
+        chg_resp = self.client.post(
+            "/api/v1/core/auth/change-password/",
+            {"new_password": "NewStrongPassword1!", "pos_pin": "9876"},
+            format="json",
+        )
+        self.assertEqual(chg_resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(chg_resp.data["must_change_password"])
+        self.assertTrue(chg_resp.data["has_pos_pin"])
+
+        # 5. Brute-force lockout on 5 consecutive failed logins -> 429 Too Many Requests
+        self.client.credentials()
+        for attempt in range(4):
+            bad = self.client.post(
+                "/api/v1/auth/login/",
+                {"identifier": "SALES_RAHIM", "password": "wrongpassword"},
+                format="json",
+            )
+            self.assertEqual(bad.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        fifth_bad = self.client.post(
+            "/api/v1/auth/login/",
+            {"identifier": "SALES_RAHIM", "password": "wrongpassword"},
+            format="json",
+        )
+        self.assertEqual(fifth_bad.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertIn("remaining_minutes", fifth_bad.data)
+
+        # Even valid password is blocked while locked
+        blocked = self.client.post(
+            "/api/v1/auth/login/",
+            {"identifier": "sales_rahim", "password": "NewStrongPassword1!"},
+            format="json",
+        )
+        self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+        # 6. Forgot Password (AllowAny) returns generic 200 and alerts SUPERADMIN only
+        fp_real = self.client.post(
+            "/api/v1/core/auth/forgot-password/",
+            {"identifier": "01711223344"},
+            format="json",
+        )
+        self.assertEqual(fp_real.status_code, status.HTTP_200_OK)
+        fp_fake = self.client.post(
+            "/api/v1/core/auth/forgot-password/",
+            {"identifier": "nobody_exists_here"},
+            format="json",
+        )
+        self.assertEqual(fp_fake.status_code, status.HTTP_200_OK)
+        self.assertEqual(fp_real.data["detail"], fp_fake.data["detail"])
+
+        # Cashier does NOT see SUPERADMIN-only password reset notification
+        self._authenticate("cashier")
+        cashier_notifs = self.client.get("/api/v1/core/notifications/")
+        self.assertEqual(
+            [
+                n
+                for n in cashier_notifs.data["results"]
+                if n["notification_type"] == "PASSWORD_RESET_REQUEST"
+            ],
+            [],
+        )
+
+        # SuperAdmin DOES see it
+        self._authenticate("admin")
+        admin_notifs = self.client.get("/api/v1/core/notifications/")
+        reset_notifs = [
+            n
+            for n in admin_notifs.data["results"]
+            if n["notification_type"] == "PASSWORD_RESET_REQUEST"
+        ]
+        self.assertEqual(len(reset_notifs), 1)
+
+        # 7. SuperAdmin 1-click Reset Password clears lockout & returns new temp_password
+        reset_resp = self.client.post(f"/api/v1/core/staff/{staff_id}/reset-password/")
+        self.assertEqual(reset_resp.status_code, status.HTTP_200_OK)
+        new_temp_pw = reset_resp.data["temp_password"]
+        self.assertTrue(new_temp_pw.startswith("CK@"))
+        self.assertEqual(reset_resp.data["username"], "sales_rahim")
+
+        # 8. Quick POS PIN Switch from admin -> sales_rahim using PIN 9876
+        pin_resp = self.client.post(
+            "/api/v1/core/auth/pin-switch/",
+            {"pos_pin": "9876"},
+            format="json",
+        )
+        self.assertEqual(pin_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(pin_resp.data["user"]["username"], "sales_rahim")
+        switched_access = pin_resp.data["access"]
+
+        # 9. SuperAdmin 1-click Deactivate immediately invalidates active JWT session
+        self._authenticate("admin")
+        # Cannot deactivate self
+        self_toggle = self.client.post(
+            f"/api/v1/core/staff/{self.admin_user.staff_profile.id}/toggle-active/"
+        )
+        self.assertEqual(self_toggle.status_code, status.HTTP_400_BAD_REQUEST)
+
+        toggle_off = self.client.post(f"/api/v1/core/staff/{staff_id}/toggle-active/")
+        self.assertEqual(toggle_off.status_code, status.HTTP_200_OK)
+        self.assertFalse(toggle_off.data["is_active"])
+
+        # Existing JWT for Rahim immediately fails with 401!
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {switched_access}")
+        revoked_me = self.client.get("/api/v1/core/me/")
+        self.assertEqual(revoked_me.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # Auth ActivityLogs recorded
+        self.assertTrue(
+            ActivityLog.objects.filter(
+                category=ActivityLog.Category.AUTH,
+                reference_number="sales_rahim",
+            ).count()
+            >= 4
+        )

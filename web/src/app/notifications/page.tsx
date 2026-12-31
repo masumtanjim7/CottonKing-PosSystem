@@ -10,6 +10,7 @@ import {
   Check,
   CheckCheck,
   ClipboardList,
+  KeyRound,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -67,6 +68,12 @@ const TYPE_META: Record<
     icon: Truck,
     badge: "bg-sky-500/15 text-sky-300 border-sky-500/30",
     iconBg: "bg-sky-500/15 border-sky-500/30 text-sky-300",
+  },
+  PASSWORD_RESET_REQUEST: {
+    label: "Password Reset",
+    icon: KeyRound,
+    badge: "bg-purple-500/15 text-purple-300 border-purple-500/30",
+    iconBg: "bg-purple-500/15 border-purple-500/30 text-purple-300",
   },
 };
 

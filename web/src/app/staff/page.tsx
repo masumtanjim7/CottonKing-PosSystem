@@ -10,19 +10,26 @@ import {
   KeyRound,
   Loader2,
   Plus,
+  Power,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
+  Sparkles,
   UserCog,
   X,
 } from "lucide-react";
 
 import AppShell from "@/components/layout/AppShell";
+import CredentialShareModal, {
+  type ShareableCredentials,
+} from "@/components/staff/CredentialShareModal";
 import api, { extractApiError, fetchAllPages } from "@/lib/api";
 import { isSuperAdmin, useAuthStore } from "@/store/authStore";
 import type {
   AttendanceSheetResponse,
   AttendanceStatus,
   StaffMemberAPI,
+  StaffResetPasswordResponse,
   StaffRole,
 } from "@/types/pos";
 
@@ -165,6 +172,8 @@ export default function StaffPage() {
   const [editingStaff, setEditingStaff] = useState<StaffMemberAPI | null>(null);
   const [fUsername, setFUsername] = useState("");
   const [fPassword, setFPassword] = useState("");
+  const [fShowPasswordText, setFShowPasswordText] = useState(false);
+  const [fMustChangePassword, setFMustChangePassword] = useState(false);
   const [fFirstName, setFFirstName] = useState("");
   const [fLastName, setFLastName] = useState("");
   const [fEmail, setFEmail] = useState("");
@@ -175,6 +184,12 @@ export default function StaffPage() {
   const [fActive, setFActive] = useState(true);
   const [fSaving, setFSaving] = useState(false);
   const [fError, setFError] = useState<string | null>(null);
+
+  // SuperAdmin Credential Share & Row Action State
+  const [shareCreds, setShareCreds] = useState<ShareableCredentials | null>(
+    null
+  );
+  const [rowBusyId, setRowBusyId] = useState<string | null>(null);
 
   // Toast
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -395,6 +410,8 @@ export default function StaffPage() {
     setEditingStaff(null);
     setFUsername("");
     setFPassword("");
+    setFShowPasswordText(false);
+    setFMustChangePassword(false);
     setFFirstName("");
     setFLastName("");
     setFEmail("");
@@ -407,10 +424,19 @@ export default function StaffPage() {
     setStaffModalOpen(true);
   }
 
+  function handleGenerateTempPassword() {
+    const num = Math.floor(1000 + Math.random() * 9000);
+    setFPassword(`CK@${num}`);
+    setFShowPasswordText(true);
+    setFMustChangePassword(true);
+  }
+
   function openEditStaffModal(member: StaffMemberAPI) {
     setEditingStaff(member);
     setFUsername(member.user.username);
     setFPassword("");
+    setFShowPasswordText(false);
+    setFMustChangePassword(Boolean(member.must_change_password));
     setFFirstName(member.user.first_name || "");
     setFLastName(member.user.last_name || "");
     setFEmail(member.user.email || "");
@@ -421,6 +447,75 @@ export default function StaffPage() {
     setFActive(member.is_active);
     setFError(null);
     setStaffModalOpen(true);
+  }
+
+  async function handleResetStaffPassword(member: StaffMemberAPI) {
+    const displayName =
+      member.full_name ||
+      `${member.user.first_name} ${member.user.last_name}`.trim() ||
+      member.user.username;
+    if (
+      !window.confirm(
+        `Reset password for ${displayName} (@${member.user.username})? A new temporary password will be generated and they will be forced to change it on next login.`
+      )
+    ) {
+      return;
+    }
+
+    setRowBusyId(member.id);
+    try {
+      const { data } = await api.post<StaffResetPasswordResponse>(
+        `/core/staff/${member.id}/reset-password/`
+      );
+      setShareCreds({
+        full_name: data.full_name,
+        role: data.role,
+        username: data.username,
+        phone: data.phone,
+        temp_password: data.temp_password,
+        isReset: true,
+      });
+      await loadStaff();
+      window.dispatchEvent(new Event("cottonking:notifications-changed"));
+    } catch (err) {
+      showToast(extractApiError(err, "Failed to reset staff password."), "error");
+    } finally {
+      setRowBusyId(null);
+    }
+  }
+
+  async function handleToggleStaffActive(member: StaffMemberAPI) {
+    if (member.user.id === user?.id) return;
+    const displayName =
+      member.full_name ||
+      `${member.user.first_name} ${member.user.last_name}`.trim() ||
+      member.user.username;
+    const actionWord = member.is_active ? "deactivate" : "reactivate";
+    if (
+      !window.confirm(
+        `Are you sure you want to ${actionWord} ${displayName} (@${member.user.username})?`
+      )
+    ) {
+      return;
+    }
+
+    setRowBusyId(member.id);
+    try {
+      const { data } = await api.post<StaffMemberAPI>(
+        `/core/staff/${member.id}/toggle-active/`
+      );
+      showToast(
+        `${displayName} is now ${data.is_active ? "Active" : "Inactive"}.`
+      );
+      await loadStaff();
+    } catch (err) {
+      showToast(
+        extractApiError(err, "Failed to update staff active status."),
+        "error"
+      );
+    } finally {
+      setRowBusyId(null);
+    }
   }
 
   async function handleSaveStaff(e: FormEvent) {
@@ -450,6 +545,7 @@ export default function StaffPage() {
       branch: editingStaff?.branch ?? selectedBranch?.id ?? null,
       phone: fPhone.trim(),
       employee_code: fEmpCode.trim() || null,
+      must_change_password: fMustChangePassword,
       is_active: fActive,
     };
     if (fPassword) payload.password = fPassword;
@@ -460,8 +556,20 @@ export default function StaffPage() {
         await api.patch(`/core/staff/${editingStaff.id}/`, payload);
         showToast(`Updated staff profile for "${fUsername.trim()}".`);
       } else {
-        await api.post("/core/staff/", payload);
+        const { data } = await api.post<StaffMemberAPI>("/core/staff/", payload);
         showToast(`Created staff account "${fUsername.trim()}" (${fRole}).`);
+        const fullName =
+          data.full_name ||
+          `${fFirstName.trim()} ${fLastName.trim()}`.trim() ||
+          fUsername.trim();
+        setShareCreds({
+          full_name: fullName,
+          role: data.role,
+          username: data.user.username,
+          phone: data.phone || fPhone.trim(),
+          temp_password: data.temp_password || fPassword,
+          isReset: false,
+        });
       }
       setStaffModalOpen(false);
       await loadStaff();
@@ -665,25 +773,78 @@ export default function StaffPage() {
                           )}
                         </td>
                         <td className="py-3.5 px-3">
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              member.is_active
-                                ? "bg-emerald-500/15 text-emerald-300"
-                                : "bg-rose-500/15 text-rose-300"
-                            }`}
-                          >
-                            {member.is_active ? "Active" : "Inactive"}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                member.is_active
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : "bg-rose-500/15 text-rose-300"
+                              }`}
+                            >
+                              {member.is_active ? "Active" : "Inactive"}
+                            </span>
+                            {member.must_change_password && (
+                              <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                                Temp PW
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => openEditStaffModal(member)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 cursor-pointer"
-                          >
-                            <Edit3 className="h-3 w-3" />
-                            <span>Edit</span>
-                          </button>
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            {superAdmin && (
+                              <button
+                                type="button"
+                                disabled={rowBusyId === member.id}
+                                onClick={() =>
+                                  void handleResetStaffPassword(member)
+                                }
+                                title="Generate temporary password & clear lockout"
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 disabled:opacity-50 cursor-pointer"
+                              >
+                                {rowBusyId === member.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="h-3 w-3" />
+                                )}
+                                <span>Reset Password</span>
+                              </button>
+                            )}
+
+                            {superAdmin && member.user.id !== user?.id && (
+                              <button
+                                type="button"
+                                disabled={rowBusyId === member.id}
+                                onClick={() =>
+                                  void handleToggleStaffActive(member)
+                                }
+                                title={
+                                  member.is_active
+                                    ? "Deactivate staff account & revoke sessions"
+                                    : "Reactivate staff account"
+                                }
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold disabled:opacity-50 cursor-pointer ${
+                                  member.is_active
+                                    ? "border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300"
+                                    : "border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300"
+                                }`}
+                              >
+                                <Power className="h-3 w-3" />
+                                <span>
+                                  {member.is_active ? "Deactivate" : "Activate"}
+                                </span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => openEditStaffModal(member)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 cursor-pointer"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              <span>Edit</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1059,19 +1220,31 @@ export default function StaffPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    {editingStaff ? "New Password (optional)" : "Password *"}
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-medium text-slate-300">
+                      {editingStaff ? "New Password (optional)" : "Password *"}
+                    </label>
+                    {!editingStaff && (
+                      <button
+                        type="button"
+                        onClick={handleGenerateTempPassword}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>Generate Temp Password</span>
+                      </button>
+                    )}
+                  </div>
                   <input
-                    type="password"
+                    type={fShowPasswordText ? "text" : "password"}
                     required={!editingStaff}
                     minLength={6}
                     value={fPassword}
                     onChange={(e) => setFPassword(e.target.value)}
                     placeholder={
-                      editingStaff ? "Leave blank to keep" : "Min 6 chars"
+                      editingStaff ? "Leave blank to keep" : "Min 6 chars or Generate"
                     }
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400"
                   />
                 </div>
               </div>
@@ -1183,14 +1356,25 @@ export default function StaffPage() {
                 />
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={fActive}
-                  onChange={(e) => setFActive(e.target.checked)}
-                />
-                <span>Account active (can sign in to POS)</span>
-              </label>
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fMustChangePassword}
+                    onChange={(e) => setFMustChangePassword(e.target.checked)}
+                  />
+                  <span>Force password change on first login</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fActive}
+                    onChange={(e) => setFActive(e.target.checked)}
+                  />
+                  <span>Account active (can sign in to CottonKing)</span>
+                </label>
+              </div>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -1213,6 +1397,11 @@ export default function StaffPage() {
           </div>
         </div>
       )}
+      {/* ONE-CLICK CREDENTIAL SHARE MODAL */}
+      <CredentialShareModal
+        credentials={shareCreds}
+        onClose={() => setShareCreds(null)}
+      />
     </AppShell>
   );
 }

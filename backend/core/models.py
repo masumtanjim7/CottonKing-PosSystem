@@ -83,7 +83,7 @@ class StaffProfile(TimeStampedModel):
         blank=True,
         related_name="staff_members",
     )
-    phone = models.CharField(max_length=30, blank=True)
+    phone = models.CharField(max_length=30, blank=True, db_index=True)
     employee_code = models.CharField(
         max_length=30,
         unique=True,
@@ -93,14 +93,20 @@ class StaffProfile(TimeStampedModel):
     pos_pin = models.CharField(
         max_length=6,
         blank=True,
-        help_text="Quick cashier switch PIN (up to 6 characters).",
+        db_index=True,
+        help_text="Quick cashier switch PIN (4-6 numeric digits).",
     )
+    must_change_password = models.BooleanField(default=False)
+    failed_login_attempts = models.PositiveSmallIntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
 
     class Meta:
         ordering = ["user__username"]
 
     def save(self, *args, **kwargs):
+        if self.phone:
+            self.phone = self.phone.strip()
         if self.employee_code == "":
             self.employee_code = None
         super().save(*args, **kwargs)
@@ -213,6 +219,7 @@ class Notification(TimeStampedModel):
         NEW_ORDER = "NEW_ORDER", "New Field Order"
         RETURN_PENDING = "RETURN_PENDING", "Return Pending Inspection"
         DELIVERY_UPDATE = "DELIVERY_UPDATE", "Delivery Update"
+        PASSWORD_RESET_REQUEST = "PASSWORD_RESET_REQUEST", "Password Reset Request"
 
     notification_type = models.CharField(
         max_length=30,
@@ -245,6 +252,7 @@ class Notification(TimeStampedModel):
 
 class ActivityLog(TimeStampedModel):
     class Category(models.TextChoices):
+        AUTH = "AUTH", "Authentication & Security"
         ORDER = "ORDER", "Order"
         SALE_CHALAN = "SALE_CHALAN", "Sale / Chalan"
         DELIVERY = "DELIVERY", "Delivery"

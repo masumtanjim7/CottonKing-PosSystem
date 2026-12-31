@@ -6,7 +6,11 @@ from .views import (
     AttendanceViewSet,
     BranchViewSet,
     BusinessSettingView,
+    ChangePasswordView,
+    ForgotPasswordView,
+    MeView,
     NotificationViewSet,
+    PinSwitchView,
     StaffProfileViewSet,
 )
 
@@ -19,5 +23,9 @@ router.register(r"activity-logs", ActivityLogViewSet, basename="activity-log")
 
 urlpatterns = [
     path("", include(router.urls)),
+    path("me/", MeView.as_view(), name="core-me"),
     path("settings/", BusinessSettingView.as_view(), name="business-settings"),
+    path("auth/forgot-password/", ForgotPasswordView.as_view(), name="core-forgot-password"),
+    path("auth/change-password/", ChangePasswordView.as_view(), name="core-change-password"),
+    path("auth/pin-switch/", PinSwitchView.as_view(), name="core-pin-switch"),
 ]
