@@ -68,6 +68,8 @@ class AuthProvider extends ChangeNotifier {
 
     await apiConfig.load();
     apiClient.syncBaseUrl();
+    // Smart auto-connect: quietly verify saved URL or fall back to USB/Emulator
+    await apiClient.discoverAndSetWorkingServer();
 
     final access = await apiClient.getAccessToken();
     if (access == null || access.isEmpty) {
@@ -93,6 +95,18 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<ServerProbeResult> testServerUrl(String rawUrl) {
+    return apiClient.testServerUrl(rawUrl);
+  }
+
+  Future<ServerProbeResult?> discoverAndSetWorkingServer() async {
+    final result = await apiClient.discoverAndSetWorkingServer();
+    if (result != null) {
+      notifyListeners();
+    }
+    return result;
+  }
+
   Future<LoginResult> login({
     required String identifier,
     required String password,
@@ -101,14 +115,32 @@ class AuthProvider extends ChangeNotifier {
     _sessionNotice = null;
     notifyListeners();
 
-    try {
-      final response = await apiClient.dio.post<Map<String, dynamic>>(
+    Future<Response<Map<String, dynamic>>> sendLogin() {
+      return apiClient.dio.post<Map<String, dynamic>>(
         '/auth/login/',
         data: {
           'identifier': identifier.trim(),
           'password': password,
         },
       );
+    }
+
+    try {
+      Response<Map<String, dynamic>> response;
+      try {
+        response = await sendLogin();
+      } on DioException catch (firstErr) {
+        if (ApiClient.isNetworkError(firstErr)) {
+          final discovered = await apiClient.discoverAndSetWorkingServer();
+          if (discovered != null && discovered.reachable) {
+            response = await sendLogin();
+          } else {
+            rethrow;
+          }
+        } else {
+          rethrow;
+        }
+      }
 
       final data = response.data ?? <String, dynamic>{};
       final access = data['access']?.toString() ?? '';

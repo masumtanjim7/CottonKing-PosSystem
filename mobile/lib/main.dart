@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'core/network/api_client.dart';
 import 'core/network/api_config.dart';
 import 'core/providers/auth_provider.dart';
+import 'core/providers/notification_provider.dart';
 import 'core/providers/order_provider.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/force_change_password_screen.dart';
@@ -52,6 +53,9 @@ class CottonKingApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<OrderProvider>(
           create: (_) => OrderProvider(apiClient: apiClient),
+        ),
+        ChangeNotifierProvider<NotificationProvider>(
+          create: (_) => NotificationProvider(apiClient: apiClient),
         ),
       ],
       child: MaterialApp(

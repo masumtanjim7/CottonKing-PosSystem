@@ -2,11 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/providers/auth_provider.dart';
+import '../../core/providers/notification_provider.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/notification_bell_button.dart';
 import '../auth/server_url_sheet.dart';
+import '../notifications/notifications_screen.dart';
+import '../returns/log_return_screen.dart';
+import '../stock/stock_check_screen.dart';
 
-class StockMoreScreen extends StatelessWidget {
-  const StockMoreScreen({super.key});
+class StockAndMoreScreen extends StatelessWidget {
+  const StockAndMoreScreen({super.key});
 
   Future<void> _openChangePasswordSheet(BuildContext context) async {
     final currentCtrl = TextEditingController();
@@ -206,16 +211,22 @@ class StockMoreScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+    final unread = context.select<NotificationProvider, int>(
+      (p) => p.unreadCount,
+    );
 
     return Scaffold(
       backgroundColor: AppColors.background,
-      appBar: AppBar(title: const Text('Stock & More')),
+      appBar: AppBar(
+        title: const Text('Stock & More'),
+        actions: const [NotificationBellButton()],
+      ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         children: [
-          // Staff Profile Card
+          // 1. Staff Profile Card
           Container(
-            padding: const EdgeInsets.all(18),
+            padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: AppColors.card,
               borderRadius: BorderRadius.circular(18),
@@ -288,53 +299,81 @@ class StockMoreScreen extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
 
-          // Phase 2 Warehouse Stock Preview Card
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.card,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: const Row(
-              children: [
-                Icon(
-                  Icons.inventory_2_outlined,
-                  color: AppColors.amber,
-                  size: 26,
-                ),
-                SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Warehouse Stock & Alerts (Phase 2)',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                      SizedBox(height: 2),
-                      Text(
-                        'Live stock counts, low-stock alerts, and return inspection tools are arriving in Phase 2.',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+          // 2. Operations Hub
+          const Text(
+            'WAREHOUSE & FIELD TOOLS',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.8,
+              color: AppColors.textSecondary,
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
 
-          // Account & Settings Actions
+          _HubActionCard(
+            icon: Icons.qr_code_scanner_rounded,
+            accent: AppColors.emerald,
+            title: 'Quick Stock & Price Check',
+            subtitle:
+                'Scan client or CottonKing barcodes for live warehouse stock, TP, MRP & mapped barcodes',
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const StockCheckScreen(),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 10),
+
+          _HubActionCard(
+            icon: Icons.assignment_return_rounded,
+            accent: AppColors.amber,
+            title: 'Log Return Product (Quarantine)',
+            subtitle:
+                'Scan a Chalan & log returned goods into quarantine awaiting warehouse inspection',
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const LogReturnScreen(),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 10),
+
+          _HubActionCard(
+            icon: Icons.notifications_active_outlined,
+            accent: AppColors.info,
+            title: 'Live Notifications',
+            subtitle:
+                'Low stock, out of stock, new field orders, returns & reset alerts',
+            badgeText: unread > 0 ? '$unread unread' : null,
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const NotificationsScreen(),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 20),
+
+          // 3. Account & App Settings
+          const Text(
+            'ACCOUNT & SETTINGS',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.8,
+              color: AppColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+
           Container(
             decoration: BoxDecoration(
               color: AppColors.card,
@@ -396,12 +435,121 @@ class StockMoreScreen extends StatelessWidget {
                       color: AppColors.danger,
                     ),
                   ),
-                  onTap: () => auth.logout(),
+                  onTap: () {
+                    context.read<NotificationProvider>().reset();
+                    auth.logout();
+                  },
                 ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _HubActionCard extends StatelessWidget {
+  const _HubActionCard({
+    required this.icon,
+    required this.accent,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.badgeText,
+  });
+
+  final IconData icon;
+  final Color accent;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final String? badgeText;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.all(15),
+        decoration: BoxDecoration(
+          color: AppColors.card,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.border),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: accent.withValues(alpha: 0.35)),
+              ),
+              child: Icon(icon, color: accent, size: 22),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          title,
+                          style: const TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      if (badgeText != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.danger.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: AppColors.danger.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Text(
+                            badgeText!,
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFFFCA5A5),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: AppColors.textMuted,
+              size: 20,
+            ),
+          ],
+        ),
       ),
     );
   }

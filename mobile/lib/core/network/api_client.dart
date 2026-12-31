@@ -46,6 +46,99 @@ class ApiClient {
     _dio.options.baseUrl = config.baseUrl;
   }
 
+  /// Fast 2-second connectivity probe against a candidate CottonKing API URL.
+  Future<ServerProbeResult> testServerUrl(
+    String rawUrl, {
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    final normalized = ApiConfig.normalizeBaseUrl(rawUrl);
+    final stopwatch = Stopwatch()..start();
+    final probeDio = Dio(
+      BaseOptions(
+        baseUrl: normalized,
+        connectTimeout: timeout,
+        receiveTimeout: timeout,
+        sendTimeout: timeout,
+        validateStatus: (_) => true,
+        headers: const {'Accept': 'application/json'},
+      ),
+    );
+
+    try {
+      final response = await probeDio.get<dynamic>('/auth/login/');
+      stopwatch.stop();
+      final code = response.statusCode ?? 0;
+
+      // DRF /api/v1/auth/login/ accepts POST only, so GET returns 405 with JSON
+      // instantaneously without touching the DB. Also accept 200/401/403.
+      final isValidApi =
+          code == 200 || code == 401 || code == 403 || code == 405;
+      if (isValidApi) {
+        return ServerProbeResult(
+          reachable: true,
+          url: normalized,
+          latencyMs: stopwatch.elapsedMilliseconds,
+          statusCode: code,
+          message: 'Connected (${stopwatch.elapsedMilliseconds} ms)',
+        );
+      }
+
+      return ServerProbeResult(
+        reachable: false,
+        url: normalized,
+        latencyMs: stopwatch.elapsedMilliseconds,
+        statusCode: code,
+        message: 'Unexpected HTTP $code from $normalized (check /api/v1 path).',
+      );
+    } on DioException catch (e) {
+      stopwatch.stop();
+      if (e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.sendTimeout) {
+        return ServerProbeResult(
+          reachable: false,
+          url: normalized,
+          message: 'Timed out after ${timeout.inSeconds}s reaching $normalized.',
+        );
+      }
+      final reason = e.error is SocketException
+          ? (e.error as SocketException).message
+          : (e.message ?? 'Connection failed');
+      return ServerProbeResult(
+        reachable: false,
+        url: normalized,
+        message: 'Cannot connect to $normalized: $reason',
+      );
+    } catch (e) {
+      stopwatch.stop();
+      return ServerProbeResult(
+        reachable: false,
+        url: normalized,
+        message: 'Connection error: $e',
+      );
+    } finally {
+      probeDio.close(force: true);
+    }
+  }
+
+  /// Probes saved URL first, then USB (127.0.0.1:8000) and Emulator (10.0.2.2:8000)
+  /// with a fast 2-second timeout, automatically switching to whichever responds.
+  Future<ServerProbeResult?> discoverAndSetWorkingServer({
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    for (final candidate in config.autoConnectCandidates) {
+      final result = await testServerUrl(candidate, timeout: timeout);
+      if (result.reachable) {
+        if (config.baseUrl != result.url) {
+          await config.setBaseUrl(result.url);
+        }
+        syncBaseUrl();
+        return result;
+      }
+    }
+    return null;
+  }
+
   Future<String?> getAccessToken() => _storage.read(key: _keyAccess);
 
   Future<String?> getRefreshToken() => _storage.read(key: _keyRefresh);

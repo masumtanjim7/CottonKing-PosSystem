@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../core/models/order_models.dart';
 import '../../core/providers/order_provider.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/notification_bell_button.dart';
 import 'order_share_sheet.dart';
 
 final _bdt = NumberFormat('#,##0.##', 'en_IN');
@@ -72,6 +73,7 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
               color: AppColors.emeraldLight,
             ),
           ),
+          const NotificationBellButton(),
         ],
       ),
       body: RefreshIndicator(

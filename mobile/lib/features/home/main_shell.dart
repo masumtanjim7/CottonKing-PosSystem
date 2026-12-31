@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/providers/notification_provider.dart';
 import '../../core/providers/order_provider.dart';
 import '../../core/theme/app_theme.dart';
+import '../chalan/chalan_scan_screen.dart';
 import '../orders/my_orders_screen.dart';
 import '../orders/new_order_screen.dart';
-import 'chalan_scan_stub_screen.dart';
-import 'stock_more_screen.dart';
+import '../profile/stock_and_more_screen.dart';
 
 class MainShell extends StatefulWidget {
   const MainShell({super.key});
@@ -17,15 +18,23 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _index = 0;
+  NotificationProvider? _notifProvider;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        context.read<OrderProvider>().bootstrap();
-      }
+      if (!mounted) return;
+      context.read<OrderProvider>().bootstrap();
+      _notifProvider = context.read<NotificationProvider>();
+      _notifProvider!.startPolling();
     });
+  }
+
+  @override
+  void dispose() {
+    _notifProvider?.stopPolling();
+    super.dispose();
   }
 
   @override
@@ -33,12 +42,15 @@ class _MainShellState extends State<MainShell> {
     final pendingOffline = context.select<OrderProvider, int>(
       (p) => p.pendingOfflineCount,
     );
+    final unreadNotifs = context.select<NotificationProvider, int>(
+      (p) => p.unreadCount,
+    );
 
     const pages = <Widget>[
       NewOrderScreen(),
       MyOrdersScreen(),
-      ChalanScanStubScreen(),
-      StockMoreScreen(),
+      ChalanScanScreen(),
+      StockAndMoreScreen(),
     ];
 
     return Scaffold(
@@ -103,14 +115,26 @@ class _MainShellState extends State<MainShell> {
               ),
               label: 'Chalan Scan',
             ),
-            const NavigationDestination(
-              icon: Icon(
-                Icons.inventory_2_outlined,
-                color: AppColors.textSecondary,
+            NavigationDestination(
+              icon: Badge(
+                isLabelVisible: unreadNotifs > 0,
+                backgroundColor: AppColors.danger,
+                textColor: Colors.white,
+                label: Text(unreadNotifs > 99 ? '99+' : '$unreadNotifs'),
+                child: const Icon(
+                  Icons.inventory_2_outlined,
+                  color: AppColors.textSecondary,
+                ),
               ),
-              selectedIcon: Icon(
-                Icons.inventory_2_rounded,
-                color: AppColors.emerald,
+              selectedIcon: Badge(
+                isLabelVisible: unreadNotifs > 0,
+                backgroundColor: AppColors.danger,
+                textColor: Colors.white,
+                label: Text(unreadNotifs > 99 ? '99+' : '$unreadNotifs'),
+                child: const Icon(
+                  Icons.inventory_2_rounded,
+                  color: AppColors.emerald,
+                ),
               ),
               label: 'Stock & More',
             ),

@@ -6,6 +6,7 @@ import '../../core/models/order_models.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/providers/order_provider.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/notification_bell_button.dart';
 import 'barcode_scanner_screen.dart';
 import 'order_share_sheet.dart';
 
@@ -613,6 +614,7 @@ class _NewOrderScreenState extends State<NewOrderScreen> {
                     color: AppColors.emeraldLight,
                   ),
           ),
+          const NotificationBellButton(),
         ],
       ),
       body: Column(

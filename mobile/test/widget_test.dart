@@ -1,3 +1,4 @@
+import 'package:cottonking_mobile/core/models/chalan_models.dart';
 import 'package:cottonking_mobile/core/models/order_models.dart';
 import 'package:cottonking_mobile/core/network/api_config.dart';
 import 'package:cottonking_mobile/core/theme/app_theme.dart';
@@ -18,6 +19,12 @@ void main() {
     expect(
       ApiConfig.normalizeBaseUrl(''),
       ApiConfig.defaultBaseUrl,
+    );
+
+    final cfg = ApiConfig();
+    expect(
+      cfg.autoConnectCandidates,
+      [ApiConfig.emulatorBaseUrl, ApiConfig.usbBaseUrl],
     );
   });
 
@@ -53,6 +60,44 @@ void main() {
     expect(restored.totalUnits, 12);
     expect(restored.totalEstimatedAmount, 1320.0);
     expect(restored.items.first.scannedBarcode, '3310001');
+  });
+
+  test('ChalanSale parses 360 degree audit, GRN, and items cleanly', () {
+    final sale = ChalanSale.fromJson({
+      'id': 'sale-1',
+      'invoice_number': 'CK-20261231-0001',
+      'chalan_number': 'CH-20261231-0001',
+      'customer_name': 'Shwapno',
+      'outlet_name': 'Shwapno Uttara',
+      'field_order_number': 'ORD-20261231-0001',
+      'po_number': 'PO-7788',
+      'order_taker_name': 'Rahim',
+      'packer_name': 'Karim',
+      'delivery_staff_name': 'Jamal',
+      'total_amount': '4200.00',
+      'grn_number': 'GRN-101',
+      'grn_received_amount': '3800.00',
+      'grn_discrepancy_amount': '400.00',
+      'grn_status': 'DISCREPANCY',
+      'delivery_status': 'DISPATCHED',
+      'top_sheet_number': 'TS-20261231-0001',
+      'items': [
+        {
+          'id': 'item-1',
+          'variant': 'var-1',
+          'sku': 'CK-SCK-BLK',
+          'product_name': 'Cotton Ankle Socks',
+          'quantity': 10,
+          'unit_price': '400.00',
+          'line_total': '4000.00',
+        },
+      ],
+    });
+
+    expect(sale.displayRef, 'CH-20261231-0001');
+    expect(sale.grnDiscrepancyAmount, 400.0);
+    expect(sale.packerName, 'Karim');
+    expect(sale.totalUnits, 10);
   });
 
   testWidgets('SplashScreen displays CottonKing brand title', (tester) async {
