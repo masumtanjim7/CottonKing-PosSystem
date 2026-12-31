@@ -1,0 +1,39 @@
+name: cottonking_mobile
+description: "CottonKing Mobile Field Operations, Barcode Order Taking & Distribution App."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.5
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  dio: ^5.8.0+1
+  flutter_secure_storage: ^9.2.4
+  provider: ^6.1.2
+  mobile_scanner: ^7.0.1
+  share_plus: ^10.1.4
+  shared_preferences: ^2.5.3
+  intl: ^0.20.2
+  google_fonts: ^6.2.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.3
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/images/cottonking_logo.png"
+  adaptive_icon_background: "#0B1215"
+  adaptive_icon_foreground: "assets/images/cottonking_logo.png"
+  remove_alpha_ios: true
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/cottonking_logo.png

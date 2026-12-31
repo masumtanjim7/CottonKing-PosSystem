@@ -1,0 +1,44 @@
+import 'package:shared_preferences/shared_preferences.dart';
+
+class ApiConfig {
+  static const String _prefKeyBaseUrl = 'cottonking_api_base_url';
+  static const String defaultBaseUrl = 'http://10.0.2.2:8000/api/v1';
+
+  String _baseUrl = defaultBaseUrl;
+
+  String get baseUrl => _baseUrl;
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_prefKeyBaseUrl);
+    if (saved != null && saved.trim().isNotEmpty) {
+      _baseUrl = normalizeBaseUrl(saved);
+    }
+  }
+
+  Future<void> setBaseUrl(String rawUrl) async {
+    final normalized = normalizeBaseUrl(rawUrl);
+    _baseUrl = normalized;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefKeyBaseUrl, normalized);
+  }
+
+  Future<void> resetToDefault() async {
+    await setBaseUrl(defaultBaseUrl);
+  }
+
+  static String normalizeBaseUrl(String raw) {
+    var value = raw.trim();
+    if (value.isEmpty) return defaultBaseUrl;
+    if (!value.startsWith('http://') && !value.startsWith('https://')) {
+      value = 'http://$value';
+    }
+    while (value.endsWith('/')) {
+      value = value.substring(0, value.length - 1);
+    }
+    if (!value.endsWith('/api/v1')) {
+      value = '$value/api/v1';
+    }
+    return value;
+  }
+}
