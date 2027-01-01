@@ -2,10 +2,9 @@ fgdfgdfg
 
 git add . 
 git commit -m "Check"
-git pushgit add . 
-git commit -m "Check"
-git pushgit add . 
-git commit -m "Check"
-git pushgit add . 
-git commit -m "Check"
 git push
+
+git add . 
+git commit -m "Check"
+git pushgit add . 
+gi
