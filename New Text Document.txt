@@ -27,7 +27,13 @@ git pushgit add .
 git commit -m "Check"
 git pushgit add . 
 git commit -m "Check"
-git pushgit add . git add . 
+git pushgit add . git add . git add . 
+git commit -m "Check"
+git pushgit add . 
+git commit -m "Check"
+git pushgit add . 
+git commit -m "Check"
+git push
 git commit -m "Check"
 git pushgit add . 
 git commit -m "Check"
